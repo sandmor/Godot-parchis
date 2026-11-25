@@ -3,6 +3,7 @@ import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+from .db import Database
 from .rooms import RoomManager
 from .server import run
 
@@ -15,6 +16,10 @@ def main() -> None:
                         help="segundos para reconectarse antes de abandonar la partida")
     parser.add_argument("--autoplay-delay", type=float, default=1.2,
                         help="segundos entre jugadas automaticas de jugadores ausentes")
+    parser.add_argument("--db", default="parques.sqlite3",
+                        help="archivo SQLite de cuentas y estadisticas")
+    parser.add_argument("--allow-guests", action="store_true",
+                        help="permite jugar sin registrarse (por defecto hace falta cuenta)")
     parser.add_argument("--workers", type=int, default=4,
                         help="hilos para tareas pesadas (simulacion de dados)")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -24,7 +29,13 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="parques") as pool:
-        manager = RoomManager(grace_seconds=args.grace, autoplay_delay=args.autoplay_delay, executor=pool)
+        manager = RoomManager(
+            grace_seconds=args.grace,
+            autoplay_delay=args.autoplay_delay,
+            executor=pool,
+            db=Database(args.db),
+            require_auth=not args.allow_guests,
+        )
         try:
             asyncio.run(run(args.host, args.port, manager))
         except KeyboardInterrupt:

@@ -18,6 +18,44 @@ Al conectar llega `welcome` con un `token`. Guardalo: si se corta la conexion
 | `{"type":"resume","token":"..."}` | Tras reconectar. Responde `welcome` con `"resumed":true`, `room_state` y `game_state`. Error `bad_token` si expiro. |
 | `{"type":"ping","t":123}` | Responde `{"type":"pong","t":123}`. |
 
+## Cuentas
+
+Por defecto hace falta cuenta para crear o unirse a una sala (`--allow-guests`
+lo desactiva). `welcome` incluye `auth_required` y `accounts`. El nombre que ven
+los demas jugadores es el de la cuenta (`name` se ignora si hay sesion).
+
+| Cliente -> servidor | Respuesta |
+|---|---|
+| `{"type":"register","username":"Ana","password":"..."}` | `auth_ok` (queda con sesion iniciada) |
+| `{"type":"login","username":"Ana","password":"..."}` | `auth_ok` |
+
+`auth_ok`: `{"type":"auth_ok","user":{"user_id":1,"username":"Ana"},"registered":true}`.
+Usuario: 3-20 caracteres `[A-Za-z0-9_-]`, sin distinguir mayusculas. Contrasena: 6-128.
+Las contrasenas se guardan con scrypt + sal. 5 intentos fallidos cierran la conexion.
+Errores: `bad_username`, `bad_password`, `username_taken`, `bad_credentials`,
+`already_logged_in`, `too_many_attempts`, `auth_required`, `no_database`.
+
+## Estadisticas
+
+| Cliente -> servidor | Respuesta |
+|---|---|
+| `{"type":"stats","username":"Ana","limit":10}` (`username` opcional: el propio) | `stats` |
+| `{"type":"leaderboard","limit":10}` | `leaderboard`: jugadores con mas victorias |
+| `{"type":"win_probability","username":"Ana","opponents":3}` | `win_probability` |
+
+```json
+{"type":"stats","stats":{"username":"Ana","games":12,"wins":5,"win_rate":0.4167,
+  "recent":[{"finished_at":1767000000.0,"players":4,"color":0,"finished_pawns":2,
+             "won":false,"abandoned":false,"winner":"Beto"}]}}
+{"type":"leaderboard","players":[{"rank":1,"username":"Beto","games":9,"wins":6,"win_rate":0.6667}]}
+{"type":"win_probability","estimate":{"username":"Ana","games":12,"wins":5,"table_size":4,
+  "chance_baseline":0.25,"probability":0.3636}}
+```
+`probability = (victorias + 4/N) / (partidas + 4)`, con `N = opponents + 1` (o la mesa
+media del jugador): un estimador bayesiano que parte del azar puro (1/N) y converge a
+la tasa real. Solo cuentan partidas no abandonadas. Las partidas se guardan al
+terminar (SQLite, `--db`); los invitados y bots no entran en las estadisticas.
+
 ## Salas (lobby)
 
 | Cliente -> servidor | Respuesta |

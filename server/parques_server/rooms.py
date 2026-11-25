@@ -14,6 +14,7 @@ from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol
 
+from .db import AuthError, Database
 from .dice_sim import Throw, simulate_throw
 from .rules import FINISHED, ParquesRules
 
@@ -49,6 +50,9 @@ class Member:
     room: Optional["Room"] = None
     connected: bool = True
     abandoned: bool = False  # abandono la partida: el servidor juega por el
+    user_id: Optional[int] = None  # cuenta con la que inicio sesion
+    username: str = ""
+    auth_failures: int = 0
     grace_handle: Optional[asyncio.TimerHandle] = None
 
     def send(self, message: dict) -> None:
@@ -67,6 +71,9 @@ class Room:
     seats: list[Member] = field(default_factory=list)  # asiento -> miembro
     created_at: float = field(default_factory=time.time)
     autoplay_handle: Optional[asyncio.TimerHandle] = None
+    started_at: float = 0.0
+    turns: int = 0
+    recorded: bool = False
     rolling: bool = False  # hay una tirada simulandose (los dados en el aire)
     hold_until: float = 0.0  # time.monotonic() hasta el que los clientes animan la ultima tirada
 
@@ -82,6 +89,8 @@ class RoomManager:
         rng: Optional[random.Random] = None,
         executor: Optional[Executor] = None,
         dice_roller: Callable[[random.Random], Throw] = simulate_throw,
+        db: Optional[Database] = None,
+        require_auth: bool = False,
     ) -> None:
         self.grace_seconds = grace_seconds
         self.autoplay_delay = autoplay_delay
@@ -90,6 +99,8 @@ class RoomManager:
         # y no bloquean el bucle de red. Sin el, se ejecutan en linea (tests).
         self.executor = executor
         self.dice_roller = dice_roller
+        self.db = db
+        self.require_auth = require_auth  # sin cuenta no se puede crear ni unirse a salas
         self._tasks: set[asyncio.Future] = set()
         self.rooms: dict[str, Room] = {}
         self.sessions: dict[str, Member] = {}  # token -> miembro
@@ -98,7 +109,8 @@ class RoomManager:
     def connect(self, client: Client) -> Member:
         member = Member(player_id=secrets.token_hex(4), token=secrets.token_urlsafe(16), client=client)
         self.sessions[member.token] = member
-        member.send({"type": "welcome", "player_id": member.player_id, "token": member.token})
+        member.send({"type": "welcome", "player_id": member.player_id, "token": member.token,
+                     "auth_required": self.require_auth, "accounts": self.db is not None})
         return member
 
     def disconnect(self, member: Member, client: Client) -> None:
@@ -155,11 +167,122 @@ class RoomManager:
         # El cliente queda ligado a la sesion antigua: el manager lo conoce por `old`.
         if hasattr(client, "member"):
             client.member = old
-        old.send({"type": "welcome", "player_id": old.player_id, "token": old.token, "resumed": True})
+        old.send({"type": "welcome", "player_id": old.player_id, "token": old.token, "resumed": True,
+                  "auth_required": self.require_auth, "accounts": self.db is not None,
+                  "user": {"user_id": old.user_id, "username": old.username} if old.user_id is not None else None})
         if old.room:
             self._broadcast_room(old.room)
             if old.room.rules is not None:
                 old.send(self._game_message(old.room, None))
+
+    # ============================================================ cuentas y estadisticas
+    MAX_AUTH_FAILURES = 5
+
+    def _require_db(self) -> Database:
+        if self.db is None:
+            raise GameError("no_database", "Este servidor no tiene base de datos de usuarios.")
+        return self.db
+
+    def _on_register(self, member: Member, msg: dict) -> None:
+        self._auth(member, msg, register=True)
+
+    def _on_login(self, member: Member, msg: dict) -> None:
+        self._auth(member, msg, register=False)
+
+    def _auth(self, member: Member, msg: dict, register: bool) -> None:
+        db = self._require_db()
+        if member.room is not None:
+            raise GameError("already_in_room", "No puedes cambiar de cuenta dentro de una sala.")
+        if member.user_id is not None:
+            raise GameError("already_logged_in", "Ya iniciaste sesion.")
+        if member.auth_failures >= self.MAX_AUTH_FAILURES:
+            raise GameError("too_many_attempts", "Demasiados intentos; reconecta.")
+        username, password = msg.get("username"), msg.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise GameError("bad_request", "username y password deben ser texto.")
+        action = db.register if register else db.login
+
+        def done(user: dict) -> None:
+            if any(m.user_id == user["user_id"] and m.connected for m in self.sessions.values() if m is not member):
+                member.send({"type": "error", "code": "already_logged_in", "message": "Esa cuenta ya esta en uso."})
+                return
+            member.user_id, member.username = user["user_id"], user["username"]
+            member.auth_failures = 0
+            member.send({"type": "auth_ok", "user": {"user_id": user["user_id"], "username": user["username"]},
+                         "registered": register})
+
+        def failed(exc: Exception) -> None:
+            if isinstance(exc, AuthError):
+                member.auth_failures += 1
+                member.send({"type": "error", "code": exc.code, "message": exc.message})
+                if member.auth_failures >= self.MAX_AUTH_FAILURES and member.client is not None:
+                    member.client.close()
+            else:  # pragma: no cover - defensivo
+                log.error("Error de autenticacion", exc_info=exc)
+                member.send({"type": "error", "code": "server_error", "message": "Error interno."})
+
+        self._offload(lambda: action(username, password), done, failed)
+
+    def _query(self, member: Member, reply: str, work: Callable[[Database], Any]) -> None:
+        db = self._require_db()
+        self._offload(
+            lambda: work(db),
+            lambda result: member.send({"type": reply, **result}),
+            lambda exc: member.send({"type": "error", "code": "server_error", "message": "Error interno."}),
+        )
+
+    def _target_user(self, member: Member, msg: dict) -> str:
+        name = msg.get("username", member.username)
+        if not isinstance(name, str) or not name:
+            raise GameError("not_logged_in", "Inicia sesion o indica un usuario.")
+        return name
+
+    def _on_stats(self, member: Member, msg: dict) -> None:
+        """Estadisticas y ultimas partidas de un usuario (por defecto, el propio)."""
+        name = self._target_user(member, msg)
+        limit = msg.get("limit", 10)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
+            raise GameError("bad_request", "limit debe estar entre 1 y 50.")
+
+        def work(db: Database) -> dict:
+            stats = db.user_stats(name, limit)
+            if stats is None:
+                return {"error": "unknown_user"}
+            return {"stats": stats}
+
+        self._query_or_error(member, "stats", work)
+
+    def _on_leaderboard(self, member: Member, msg: dict) -> None:
+        """Los jugadores que mas partidas han ganado."""
+        limit = msg.get("limit", 10)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
+            raise GameError("bad_request", "limit debe estar entre 1 y 50.")
+        self._query(member, "leaderboard", lambda db: {"players": db.leaderboard(limit)})
+
+    def _on_win_probability(self, member: Member, msg: dict) -> None:
+        """Probabilidad estimada de que un jugador gane su proxima partida."""
+        name = self._target_user(member, msg)
+        opponents = msg.get("opponents")
+        if opponents is not None and (not isinstance(opponents, int) or isinstance(opponents, bool) or not 1 <= opponents <= 3):
+            raise GameError("bad_request", "opponents debe estar entre 1 y 3.")
+
+        def work(db: Database) -> dict:
+            result = db.win_probability(name, opponents)
+            return {"error": "unknown_user"} if result is None else {"estimate": result}
+
+        self._query_or_error(member, "win_probability", work)
+
+    def _query_or_error(self, member: Member, reply: str, work: Callable[[Database], dict]) -> None:
+        db = self._require_db()
+
+        def done(result: dict) -> None:
+            if result.get("error") == "unknown_user":
+                member.send({"type": "error", "code": "unknown_user", "message": "No existe ese usuario."})
+            else:
+                member.send({"type": reply, **result})
+
+        self._offload(lambda: work(db), done,
+                      lambda exc: member.send({"type": "error", "code": "server_error", "message": "Error interno."}))
 
     def _on_list_rooms(self, member: Member, msg: dict) -> None:
         rooms = [
@@ -176,7 +299,7 @@ class RoomManager:
 
     def _on_create_room(self, member: Member, msg: dict) -> None:
         self._require_no_room(member)
-        name = self._clean_name(msg.get("name"))
+        name = self._identity(member, msg)
         color = self._clean_color(msg.get("color", 0))
         max_players = msg.get("max_players", 4)
         if not isinstance(max_players, int) or isinstance(max_players, bool) or not 2 <= max_players <= 4:
@@ -197,7 +320,7 @@ class RoomManager:
             raise GameError("game_in_progress", "La partida ya empezo.")
         if len(room.members) >= room.max_players:
             raise GameError("room_full", "La sala esta llena.")
-        name = self._clean_name(msg.get("name"))
+        name = self._identity(member, msg)
         taken = {m.color for m in room.members}
         color = msg.get("color")
         if color is None:
@@ -235,6 +358,7 @@ class RoomManager:
         room.rules = rules
         room.seats = list(room.members)
         room.status = "playing"
+        room.started_at, room.turns, room.recorded = time.time(), 0, False
         log.info("Sala %s inicia con %d jugadores", room.code, len(room.members))
         self._broadcast_room(room)
         self._broadcast_game(room, {"type": "started"})
@@ -272,24 +396,44 @@ class RoomManager:
         self._reset_to_lobby(room)
 
     # ============================================================ hilos
-    def _offload(self, work: Callable[[], Any], then: Callable[[Any], None]) -> None:
-        """Ejecuta `work` (en un hilo si hay executor) y luego `then(resultado)` en el bucle."""
+    def _offload(
+        self,
+        work: Callable[[], Any],
+        then: Callable[[Any], None],
+        fail: Optional[Callable[[Exception], None]] = None,
+    ) -> None:
+        """Ejecuta `work` (en un hilo si hay executor) y luego `then(resultado)` en el bucle.
+
+        Si `work` lanza una excepcion se llama a `fail(exc)`; sin `fail` se registra.
+        """
         if self.executor is None:
-            then(work())
+            try:
+                result = work()
+            except Exception as exc:
+                self._offload_failed(exc, fail)
+                return
+            then(result)
             return
         future = asyncio.get_running_loop().run_in_executor(self.executor, work)
 
         async def finish() -> None:
             try:
                 result = await future
-            except Exception:  # pragma: no cover - defensivo
-                log.exception("Fallo una tarea en segundo plano")
+            except Exception as exc:
+                self._offload_failed(exc, fail)
                 return
             then(result)
 
         task = asyncio.ensure_future(finish())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    @staticmethod
+    def _offload_failed(exc: Exception, fail: Optional[Callable[[Exception], None]]) -> None:
+        if fail is not None:
+            fail(exc)
+        else:
+            log.error("Fallo una tarea en segundo plano", exc_info=exc)
 
     async def settle(self) -> None:
         """Espera a que terminen las tareas en segundo plano (para tests y cierre)."""
@@ -360,13 +504,41 @@ class RoomManager:
         self._after_action(room, {"type": "bonus", "seat": seat, "pawn": pawn, "auto": auto})
 
     def _after_action(self, room: Room, event: dict, hold: float = 0.0) -> None:
+        if event.get("type") == "rolled":
+            room.turns += 1
         if hold:
             room.hold_until = time.monotonic() + hold
         if room.rules.phase == "game_over":
             room.status = "finished"
+            self._record_match(room)
             self._broadcast_room(room)
         self._broadcast_game(room, event)
         self._schedule_autoplay(room)
+
+    def _record_match(self, room: Room) -> None:
+        if self.db is None or room.recorded:
+            return
+        room.recorded = True
+        rules = room.rules
+        players = [
+            {
+                "seat": seat,
+                "user_id": m.user_id,
+                "name": m.name,
+                "color": m.color,
+                "is_bot": getattr(m, "is_bot", False),
+                "finished_pawns": rules.finished_count(seat),
+                "won": seat == rules.winner,
+                "abandoned": m.abandoned,
+            }
+            for seat, m in enumerate(room.seats)
+        ]
+        db, code, started, turns = self.db, room.code, room.started_at, room.turns
+        self._offload(
+            lambda: db.record_match(code, started, players, turns),
+            lambda match_id: log.info("Partida %s guardada (#%s)", code, match_id),
+            lambda exc: log.error("No se pudo guardar la partida %s", code, exc_info=exc),
+        )
 
     # ============================================================ autoplay
     def _schedule_autoplay(self, room: Room) -> None:
@@ -524,6 +696,14 @@ class RoomManager:
     @staticmethod
     def _member(room: Room, player_id: str) -> Member:
         return next(m for m in room.members if m.player_id == player_id)
+
+    def _identity(self, member: Member, msg: dict) -> str:
+        """Nombre en la sala: el de la cuenta; solo los invitados eligen uno."""
+        if member.user_id is not None:
+            return member.username
+        if self.require_auth:
+            raise GameError("auth_required", "Inicia sesion o registrate para jugar.")
+        return self._clean_name(msg.get("name"))
 
     @staticmethod
     def _clean_name(raw: Any) -> str:
