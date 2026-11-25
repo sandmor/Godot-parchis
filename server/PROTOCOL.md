@@ -65,6 +65,8 @@ terminar (SQLite, `--db`); los invitados y bots no entran en las estadisticas.
 | `{"type":"join_room","code":"MEX2K","name":"Beto","color":2}` | `room_state` a todos. `color` es opcional (se asigna uno libre). |
 | `{"type":"set_color","color":1}` | `room_state` a todos |
 | `{"type":"start_game"}` | Solo anfitrion, minimo 2 jugadores. `room_state` + `game_state` (`event.type="started"`) |
+| `{"type":"add_bot"}` / `{"type":"remove_bot","player_id":"..."}` | Solo anfitrion, en el lobby. `room_state` (los bots llevan `"bot":true`) |
+| `{"type":"chat","text":"hola"}` | `chat` a toda la sala (max. 200 caracteres) |
 | `{"type":"leave_room"}` | `left_room` |
 | `{"type":"back_to_lobby"}` | Solo anfitrion, con la partida terminada |
 
@@ -106,6 +108,33 @@ si no, `error` con `not_your_turn`.
   `auto:true` = jugada hecha por el servidor por un jugador ausente.
 - Fin: `state.phase == "game_over"` y `state.winner`.
 
+### Bots y chat
+Un bot es un asiento controlado por el servidor: juega con el mismo evaluador que
+el recomendador (`strategy.py`), con el retardo `--autoplay-delay`, y sus jugadas llegan
+con `auto:true` y `bot:true`. Los bots hablan en el chat (saludan, comentan capturas y
+el final) y responden a saludos. Los jugadores que abandonan tambien los juega el servidor.
+`chat`: `{"type":"chat","from":{"player_id","name","bot"},"text":"..."}`.
+
+## Recomendacion de jugada
+
+`{"type":"recommend","lang":"es|en"}` (solo en tu turno, fase `move` o `bonus`) responde:
+
+```json
+{"type":"recommendation","phase":"move",
+ "best":{"pawn":0,"mask":1,"kind":"move","steps":6,"target":16,"score":58.2,
+         "title":"Mueve la ficha 0 (con el 6)",
+         "reasons":[{"code":"capture","text":"captura 1 ficha(s) rival(es)...","value":44.0,"count":1},
+                    {"code":"advance","text":"avanza 6 casillas","value":6.0,"steps":6}]},
+ "ranking":[{"...":"todas las jugadas legales, mejor primero"}],
+ "explanation":"Mueve la ficha 0 (con el 6): captura 1 ficha(s)..., avanza 6 casillas. Es mejor que «...», que puntua 31 puntos menos."}
+```
+Cada jugada legal se simula sobre una copia de las reglas y se puntua con terminos
+explicables: captura (+ lo que llevaba la ficha rival), meta, sacar de la carcel,
+casilla segura / pasillo de color, avance, y riesgo de ser capturada en el siguiente
+turno (probabilidad exacta con 2d6 sobre las fichas rivales a 1-12 casillas detras).
+`reasons[].code` permite al cliente traducir el texto; `text` ya viene en `lang`.
+En fase `bonus` recomienda la ficha que mas camino se ahorra (`mask:0`).
+
 ## Dados fisicos
 
 El servidor **simula la tirada fisica** (`dice_sim.py`, en un hilo del pool) con
@@ -133,7 +162,7 @@ clientes vean exactamente la misma tirada:
 `{"type":"error","code":"...","message":"..."}`. Codigos: `bad_request`, `bad_token`,
 `bad_name`, `bad_color`, `color_taken`, `room_not_found`, `room_full`,
 `game_in_progress`, `already_in_room`, `not_in_room`, `not_host`,
-`not_enough_players`, `not_your_turn`, `wrong_phase`, `illegal_move`.
+`not_enough_players`, `not_your_turn`, `unknown_user`, `wrong_phase`, `illegal_move`.
 
 ## Desconexiones
 - Desconexion: el miembro queda `connected:false` y tiene 60 s (`--grace`) para `resume`.

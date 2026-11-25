@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import secrets
 import time
 from concurrent.futures import Executor
@@ -16,6 +17,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from .db import AuthError, Database
 from .dice_sim import Throw, simulate_throw
+from . import strategy
 from .rules import FINISHED, ParquesRules
 
 log = logging.getLogger("parques")
@@ -23,6 +25,21 @@ log = logging.getLogger("parques")
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sin 0/O/1/I
 CODE_LENGTH = 5
 MAX_NAME = 20
+MAX_CHAT = 200
+BOT_NAMES = ("Bot Alfa", "Bot Beta", "Bot Gamma")
+BOT_LINES = {
+    "start": ("¡Que gane el mejor! Buena suerte a todos.", "Listo para jugar. ¡Que ruede el dado!"),
+    "captured": ("¡Ay! Eso dolió.", "Muy bien jugado... la próxima me la cobro.", "¡Me mandaste a la cárcel!"),
+    "capture": ("¡A la cárcel!", "Lo siento, nada personal.", "Una menos para ti."),
+    "goal": ("¡Una ficha en la meta!",),
+    "win": ("¡Gané! Buena partida a todos.", "¡Meta! Gracias por jugar."),
+    "lose": ("¡Bien jugado, {name}!", "Felicitaciones, {name}. Revancha cuando quieras."),
+    "hello": ("¡Hola! Que sea una buena partida.", "¡Buenas! Estoy listo."),
+    "luck": ("¡Igualmente, suerte!", "Gracias, la voy a necesitar."),
+    "name": ("Aquí estoy. Juego en serio, aunque sea un bot.", "¿Me llamaban? Mi estrategia es secreta."),
+}
+HELLO_RE = re.compile(r"\b(hola|buenas|hello|hi|hey)\b", re.I)
+LUCK_RE = re.compile(r"\b(suerte|gl|good luck)\b", re.I)
 ROLL_RESULT_HOLD = 0.6  # pausa tras caer los dados, igual que el cliente
 
 
@@ -53,6 +70,7 @@ class Member:
     user_id: Optional[int] = None  # cuenta con la que inicio sesion
     username: str = ""
     auth_failures: int = 0
+    is_bot: bool = False  # asiento controlado por el servidor
     grace_handle: Optional[asyncio.TimerHandle] = None
 
     def send(self, message: dict) -> None:
@@ -78,7 +96,7 @@ class Room:
     hold_until: float = 0.0  # time.monotonic() hasta el que los clientes animan la ultima tirada
 
     def alive_members(self) -> list[Member]:
-        return [m for m in self.members if not m.abandoned]
+        return [m for m in self.members if not m.abandoned and not m.is_bot]
 
 
 class RoomManager:
@@ -174,6 +192,94 @@ class RoomManager:
             self._broadcast_room(old.room)
             if old.room.rules is not None:
                 old.send(self._game_message(old.room, None))
+
+    # ============================================================ recomendacion, bots y chat
+    def _on_recommend(self, member: Member, msg: dict) -> None:
+        """La mejor jugada ahora (con valores de dados actuales) y por que."""
+        room, seat = self._require_turn(member)
+        if room.rules.phase not in ("move", "bonus"):
+            raise GameError("wrong_phase", "No hay jugada que recomendar ahora.")
+        lang = msg.get("lang", "es")
+        member.send(strategy.recommend(room.rules, lang if lang in ("es", "en") else "es"))
+
+    def _on_add_bot(self, member: Member, msg: dict) -> None:
+        room = self._require_room(member, "lobby")
+        if room.host_id != member.player_id:
+            raise GameError("not_host", "Solo el anfitrion puede agregar bots.")
+        if len(room.members) >= room.max_players:
+            raise GameError("room_full", "La sala esta llena.")
+        taken = {m.color for m in room.members}
+        color = msg.get("color")
+        color = next(c for c in range(4) if c not in taken) if color is None else self._clean_color(color)
+        if color in taken:
+            raise GameError("color_taken", "Ese color ya esta ocupado.")
+        used = {m.name for m in room.members}
+        name = next((n for n in BOT_NAMES if n not in used), f"Bot {len(room.members) + 1}")
+        bot = Member(player_id=secrets.token_hex(4), token="", name=name, color=color, room=room, is_bot=True)
+        room.members.append(bot)
+        self._broadcast_room(room)
+
+    def _on_remove_bot(self, member: Member, msg: dict) -> None:
+        room = self._require_room(member, "lobby")
+        if room.host_id != member.player_id:
+            raise GameError("not_host", "Solo el anfitrion puede quitar bots.")
+        bot = next((m for m in room.members if m.is_bot and m.player_id == msg.get("player_id")), None)
+        if bot is None:
+            raise GameError("bad_request", "Ese bot no existe.")
+        room.members.remove(bot)
+        bot.room = None
+        self._broadcast_room(room)
+
+    def _on_chat(self, member: Member, msg: dict) -> None:
+        room = self._require_room(member)
+        text = " ".join(str(msg.get("text", "")).split())[:MAX_CHAT]
+        if not text:
+            raise GameError("bad_request", "Mensaje vacio.")
+        self._say(room, member, text)
+        # Los bots responden a saludos y deseos de suerte.
+        for bot in [m for m in room.members if m.is_bot]:
+            if HELLO_RE.search(text):
+                self._bot_say(room, bot, "hello")
+            elif LUCK_RE.search(text):
+                self._bot_say(room, bot, "luck")
+            elif bot.name.lower() in text.lower():
+                self._bot_say(room, bot, "name")
+
+    def _say(self, room: Room, sender: Member, text: str) -> None:
+        message = {"type": "chat", "from": {"player_id": sender.player_id, "name": sender.name, "bot": sender.is_bot},
+                   "text": text}
+        for m in room.members:
+            m.send(message)
+
+    def _bot_say(self, room: Room, bot: Member, kind: str, **fmt: Any) -> None:
+        self._say(room, bot, self.rng.choice(BOT_LINES[kind]).format(**fmt))
+
+    def _bot_react(self, room: Room, event: dict) -> None:
+        """Comentarios de los bots sobre lo que pasa en la partida."""
+        bots = [m for m in room.members if m.is_bot]
+        if not bots:
+            return
+        kind = event.get("type")
+        if kind == "started":
+            self._bot_say(room, bots[0], "start")
+        elif kind == "moved":
+            actor = room.seats[event["seat"]]
+            if actor.is_bot and event["captured"]:
+                self._bot_say(room, actor, "capture")
+            elif actor.is_bot and event["to"] == FINISHED:
+                self._bot_say(room, actor, "goal")
+            for victim in event["captured"]:
+                seat = room.seats[victim["player"]]
+                if seat.is_bot:
+                    self._bot_say(room, seat, "captured")
+        if room.rules.phase == "game_over":
+            winner = room.seats[room.rules.winner]
+            for bot in bots:
+                if bot is winner:
+                    self._bot_say(room, bot, "win")
+                else:
+                    self._bot_say(room, bot, "lose", name=winner.name)
+                break  # un solo comentario de cierre
 
     # ============================================================ cuentas y estadisticas
     MAX_AUTH_FAILURES = 5
@@ -361,7 +467,9 @@ class RoomManager:
         room.started_at, room.turns, room.recorded = time.time(), 0, False
         log.info("Sala %s inicia con %d jugadores", room.code, len(room.members))
         self._broadcast_room(room)
-        self._broadcast_game(room, {"type": "started"})
+        started = {"type": "started"}
+        self._broadcast_game(room, started)
+        self._bot_react(room, started)
         self._schedule_autoplay(room)
 
     def _on_roll(self, member: Member, msg: dict) -> None:
@@ -504,6 +612,8 @@ class RoomManager:
         self._after_action(room, {"type": "bonus", "seat": seat, "pawn": pawn, "auto": auto})
 
     def _after_action(self, room: Room, event: dict, hold: float = 0.0) -> None:
+        if event.get("auto"):
+            event["bot"] = room.seats[event["seat"]].is_bot
         if event.get("type") == "rolled":
             room.turns += 1
         if hold:
@@ -513,6 +623,7 @@ class RoomManager:
             self._record_match(room)
             self._broadcast_room(room)
         self._broadcast_game(room, event)
+        self._bot_react(room, event)
         self._schedule_autoplay(room)
 
     def _record_match(self, room: Room) -> None:
@@ -542,16 +653,20 @@ class RoomManager:
 
     # ============================================================ autoplay
     def _schedule_autoplay(self, room: Room) -> None:
-        """Si le toca a alguien que abandono, el servidor juega por el."""
+        """Si le toca a un bot o a alguien que abandono, el servidor juega por el."""
         if room.autoplay_handle is not None or room.status != "playing" or room.rolling:
             return
         seat = room.rules.current_player
-        if not room.seats[seat].abandoned:
+        if not self._server_plays(room.seats[seat]):
             return
         loop = asyncio.get_running_loop()
         # Espera a que los clientes terminen de animar la tirada anterior.
         wait = max(0.0, room.hold_until - time.monotonic())
         room.autoplay_handle = loop.call_later(self.autoplay_delay + wait, self._autoplay_step, room)
+
+    @staticmethod
+    def _server_plays(member: Member) -> bool:
+        return member.abandoned or member.is_bot
 
     def _autoplay_step(self, room: Room) -> None:
         room.autoplay_handle = None
@@ -559,19 +674,16 @@ class RoomManager:
             return
         rules = room.rules
         seat = rules.current_player
-        if not room.seats[seat].abandoned:
+        if not self._server_plays(room.seats[seat]):
             return
         try:
             if rules.phase in ("opening", "await_roll"):
                 self._start_roll(room, seat, auto=True)
             elif rules.phase == "move":
-                moves = rules.legal_moves()
-                releases = [m for m in moves if m["kind"] == "release"]
-                choice = self.rng.choice(releases or moves)
-                self._do_move(room, seat, choice["pawn"], choice["mask"], auto=True)
+                choice = strategy.choose_move(rules)
+                self._do_move(room, seat, choice.pawn, choice.mask, auto=True)
             elif rules.phase == "bonus":
-                pawn = next(p for p in range(4) if rules.pawns[seat][p] != FINISHED)
-                self._do_bonus(room, seat, pawn, auto=True)
+                self._do_bonus(room, seat, strategy.choose_bonus_pawn(rules), auto=True)
         except GameError:  # pragma: no cover - defensivo
             log.exception("Fallo el autoplay en %s", room.code)
 
@@ -651,6 +763,7 @@ class RoomManager:
                         "color": m.color,
                         "connected": m.connected,
                         "abandoned": m.abandoned,
+                        "bot": m.is_bot,
                         "seat": seat_of.get(id(m)),
                     }
                     for m in room.members
