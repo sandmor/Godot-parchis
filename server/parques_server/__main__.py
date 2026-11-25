@@ -20,6 +20,8 @@ def main() -> None:
                         help="archivo SQLite de cuentas y estadisticas")
     parser.add_argument("--allow-guests", action="store_true",
                         help="permite jugar sin registrarse (por defecto hace falta cuenta)")
+    parser.add_argument("--sync-timeout", type=float, default=2.0,
+                        help="segundos maximos de la ronda de Berkeley al iniciar (0 = sin sincronizar)")
     parser.add_argument("--workers", type=int, default=4,
                         help="hilos para tareas pesadas (simulacion de dados)")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -33,6 +35,7 @@ def main() -> None:
             grace_seconds=args.grace,
             autoplay_delay=args.autoplay_delay,
             executor=pool,
+            sync_timeout=args.sync_timeout,
             db=Database(args.db),
             require_auth=not args.allow_guests,
         )

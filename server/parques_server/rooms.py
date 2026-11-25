@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from .db import AuthError, Database
 from .dice_sim import Throw, simulate_throw
-from . import strategy
+from . import strategy, timesync
 from .rules import FINISHED, ParquesRules
 
 log = logging.getLogger("parques")
@@ -41,6 +41,8 @@ BOT_LINES = {
 HELLO_RE = re.compile(r"\b(hola|buenas|hello|hi|hey)\b", re.I)
 LUCK_RE = re.compile(r"\b(suerte|gl|good luck)\b", re.I)
 ROLL_RESULT_HOLD = 0.6  # pausa tras caer los dados, igual que el cliente
+START_LEAD = 1.0  # segundos entre `started` y el inicio sincronizado
+PLAY_LEAD = 0.3  # segundos entre `rolled` y el inicio sincronizado de la reproduccion
 
 
 class Client(Protocol):
@@ -79,6 +81,18 @@ class Member:
 
 
 @dataclass(eq=False)
+class SyncRound:
+    """Una ronda de Berkeley en curso."""
+
+    id: int
+    sent: dict[int, float] = field(default_factory=dict)  # id(miembro) -> hora de envio
+    members: dict[int, "Member"] = field(default_factory=dict)
+    samples: dict[int, timesync.Sample] = field(default_factory=dict)
+    handle: Optional[asyncio.TimerHandle] = None
+    then: Callable[[], None] = lambda: None  # que hacer al terminar (empezar la partida)
+
+
+@dataclass(eq=False)
 class Room:
     code: str
     host_id: str
@@ -89,6 +103,8 @@ class Room:
     seats: list[Member] = field(default_factory=list)  # asiento -> miembro
     created_at: float = field(default_factory=time.time)
     autoplay_handle: Optional[asyncio.TimerHandle] = None
+    clock_offset: float = 0.0  # hora de la sala = reloj del servidor + este valor (Berkeley)
+    sync: Optional["SyncRound"] = None
     started_at: float = 0.0
     turns: int = 0
     recorded: bool = False
@@ -109,6 +125,8 @@ class RoomManager:
         dice_roller: Callable[[random.Random], Throw] = simulate_throw,
         db: Optional[Database] = None,
         require_auth: bool = False,
+        sync_timeout: float = 0.0,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.grace_seconds = grace_seconds
         self.autoplay_delay = autoplay_delay
@@ -118,6 +136,9 @@ class RoomManager:
         self.executor = executor
         self.dice_roller = dice_roller
         self.db = db
+        self.sync_timeout = sync_timeout  # 0 desactiva la sincronizacion de relojes
+        self.clock = clock
+        self._sync_ids = 0
         self.require_auth = require_auth  # sin cuenta no se puede crear ni unirse a salas
         self._tasks: set[asyncio.Future] = set()
         self.rooms: dict[str, Room] = {}
@@ -457,20 +478,85 @@ class RoomManager:
             raise GameError("not_host", "Solo el anfitrion puede iniciar.")
         if len(room.members) < 2:
             raise GameError("not_enough_players", "Hacen falta al menos 2 jugadores.")
+        if room.sync is not None:
+            raise GameError("wrong_phase", "Sincronizando relojes.")
         rules = ParquesRules()
-        entries = [{"name": m.name, "color": m.color} for m in room.members]
-        if not rules.configure(entries):
+        if not rules.configure([{"name": m.name, "color": m.color} for m in room.members]):
             raise GameError("bad_setup", "Configuracion invalida (nombres o colores).")
+        humans = [m for m in room.members if not m.is_bot and m.connected]
+        if self.sync_timeout > 0 and humans:
+            self._begin_sync(room, humans, lambda: self._start_game(room))
+        else:
+            self._start_game(room)
+
+    def _start_game(self, room: Room) -> None:
+        rules = ParquesRules()
+        rules.configure([{"name": m.name, "color": m.color} for m in room.members])
         room.rules = rules
         room.seats = list(room.members)
         room.status = "playing"
         room.started_at, room.turns, room.recorded = time.time(), 0, False
         log.info("Sala %s inicia con %d jugadores", room.code, len(room.members))
         self._broadcast_room(room)
-        started = {"type": "started"}
+        started = {"type": "started", "start_at": round(self.room_time(room) + START_LEAD, 3)}
         self._broadcast_game(room, started)
         self._bot_react(room, started)
         self._schedule_autoplay(room)
+
+    # ============================================================ sincronizacion de relojes (Berkeley)
+    def room_time(self, room: Room) -> float:
+        """La hora de la sala: reloj del servidor ajustado por Berkeley."""
+        return self.clock() + room.clock_offset
+
+    def _begin_sync(self, room: Room, members: list[Member], then: Callable[[], None]) -> None:
+        self._sync_ids += 1
+        rnd = SyncRound(id=self._sync_ids, then=then)
+        room.sync = rnd
+        now = self.room_time(room)
+        for m in members:
+            rnd.sent[id(m)] = now
+            rnd.members[id(m)] = m
+            m.send({"type": "time_request", "round": rnd.id})
+        loop = asyncio.get_running_loop()
+        rnd.handle = loop.call_later(self.sync_timeout, self._finish_sync, room, rnd, then)
+
+    def _on_time_response(self, member: Member, msg: dict) -> None:
+        room = member.room
+        rnd = room.sync if room else None
+        t = msg.get("t")
+        if rnd is None or msg.get("round") != rnd.id or id(member) not in rnd.members:
+            return  # respuesta tardia o ajena: se ignora
+        if not isinstance(t, (int, float)) or isinstance(t, bool):
+            raise GameError("bad_request", "t debe ser un numero (segundos).")
+        if id(member) in rnd.samples:
+            return
+        rnd.samples[id(member)] = timesync.Sample(rnd.sent[id(member)], self.room_time(room), float(t))
+        if len(rnd.samples) == len(rnd.members):
+            self._finish_sync(room, rnd, rnd.then)
+
+    def _finish_sync(self, room: Room, rnd: SyncRound, then: Callable[[], None]) -> None:
+        if room.sync is not rnd:
+            return
+        room.sync = None
+        if rnd.handle:
+            rnd.handle.cancel()
+        if room.code not in self.rooms or room.status != "lobby":
+            return
+        if rnd.samples:
+            result = timesync.berkeley(rnd.samples)
+            room.clock_offset += result.master_adjust
+            for key, adjust in result.adjustments.items():
+                rnd.members[key].send({
+                    "type": "time_adjust",
+                    "round": rnd.id,
+                    "adjust": round(adjust, 6),
+                    "rtt": round(rnd.samples[key].rtt, 6),
+                    "participants": len(rnd.samples),
+                    "discarded": key in result.discarded,
+                })
+            log.info("Sala %s: Berkeley con %d relojes, ajuste del maestro %+.4fs, descartados %d",
+                     room.code, len(rnd.samples), result.master_adjust, len(result.discarded))
+        then()
 
     def _on_roll(self, member: Member, msg: dict) -> None:
         room, seat = self._require_turn(member)
@@ -575,7 +661,8 @@ class RoomManager:
     ) -> None:
         if not room.rules.roll(a, b):
             raise GameError("wrong_phase", "Tirada rechazada.")
-        event: dict[str, Any] = {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto}
+        event: dict[str, Any] = {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto,
+                                 "play_at": round(self.room_time(room) + PLAY_LEAD, 3)}
         hold = 0.0
         if throw is not None:
             event["throw"] = throw.to_payload()
@@ -716,6 +803,9 @@ class RoomManager:
         self._schedule_autoplay(room)
 
     def _close_room(self, room: Room) -> None:
+        if room.sync and room.sync.handle:
+            room.sync.handle.cancel()
+        room.sync = None
         if room.autoplay_handle:
             room.autoplay_handle.cancel()
             room.autoplay_handle = None
@@ -777,7 +867,7 @@ class RoomManager:
             m.send(self._room_message(room, m))
 
     def _game_message(self, room: Room, event: Optional[dict]) -> dict:
-        return {"type": "game_state", "state": room.rules.snapshot(), "event": event}
+        return {"type": "game_state", "t": round(self.room_time(room), 3), "state": room.rules.snapshot(), "event": event}
 
     def _broadcast_game(self, room: Room, event: Optional[dict]) -> None:
         message = self._game_message(room, event)

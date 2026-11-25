@@ -82,6 +82,24 @@ Colores = ids de faccion del juego: 0 rojo, 1 verde, 2 azul, 3 amarillo.
 ```
 `seat` es el indice del jugador dentro de `game_state.state.players` (solo en partida).
 
+## Sincronizacion de relojes (Berkeley)
+
+Al pulsar `start_game` el servidor (maestro) hace una ronda de Berkeley antes de
+empezar (hasta `--sync-timeout` s; 0 la desactiva):
+
+1. `{"type":"time_request","round":3}` a cada cliente humano.
+2. El cliente responde **de inmediato** `{"type":"time_response","round":3,"t":<segundos de su reloj>}`
+   (`Time.get_unix_time_from_system()` en Godot).
+3. El servidor estima el desfase de cada reloj con RTT/2, promedia (el servidor cuenta
+   como 0; relojes a mas de 30 s del maestro no entran en el promedio) y responde
+   `{"type":"time_adjust","round":3,"adjust":-0.0132,"rtt":0.041,"participants":2,"discarded":false}`.
+4. El cliente guarda `offset += adjust`; su hora de sala es `reloj_local + offset`.
+
+Hora de sala: `game_state.t` (hora al enviar), `started.start_at` (momento de empezar,
+1 s despues) y `rolled.play_at` (momento de iniciar la reproduccion, 0.3 s despues).
+Asi todos los clientes arrancan las animaciones de dados a la vez. Cada sala tiene
+su propia linea de tiempo. Las respuestas tardias o de otra ronda se ignoran.
+
 ## Partida
 
 Solo acepta acciones el jugador al que le toca (`state.current_player == you.seat`);

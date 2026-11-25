@@ -19,6 +19,7 @@ python3 -m pytest
 - `parques_server/dice_sim.py`: dados fisicos (hilo) + reproduccion para los clientes.
 - `parques_server/db.py`: cuentas (scrypt), partidas y estadisticas en SQLite.
 - `parques_server/strategy.py`: evaluador de jugadas (recomendacion con justificacion y bots).
+- `parques_server/timesync.py`: algoritmo de Berkeley (sincronizacion de relojes al iniciar).
 - `parques_server/rooms.py`: salas, turnos, reconexion, autoplay (sin red).
 - `parques_server/server.py`: transporte WebSocket.
 
