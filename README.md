@@ -33,6 +33,12 @@ Spanish and saves the choice.
 **Camera:** wheel to zoom, middle-drag to pan, right-drag to orbit, **T** for top
 view, **G** to toggle the angle. **Overview** restores the full board.
 
+## Server
+
+Online play uses the Python WebSocket server in [`server/`](server/README.md)
+(`pip install -r server/requirements.txt && python3 -m parques_server`, run from
+`server/`). The wire protocol is in [`server/PROTOCOL.md`](server/PROTOCOL.md).
+
 ## Exports
 
 [Export presets](export_presets.cfg) cover Web, Windows/Linux x86-64, and Android
