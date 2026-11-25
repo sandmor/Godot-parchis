@@ -234,3 +234,22 @@ async def test_roll_runs_in_a_worker_thread_and_blocks_double_roll():
         assert seen and seen[0].startswith("dice")
         assert len(seen) == 1
         assert room.rules.last_roll and not room.rolling
+
+
+def test_integral_floats_are_accepted_as_ints(manager):
+    """Godot parses every JSON number as a float; `0.0` must work as `0`."""
+    code, players = setup_room(manager, 2)
+    (hc, host), (jc, joiner) = players
+    send(manager, host, type="start_game")
+    room = manager.rooms[code]
+    for _ in range(100):
+        if room.rules.phase == "move":
+            break
+        send(manager, room.seats[room.rules.current_player], type="roll")
+    member = room.seats[room.rules.current_player]
+    client = hc if member is host else jc
+    move = room.rules.legal_moves()[0]
+    send(manager, member, type="move", pawn=float(move["pawn"]), mask=float(move["mask"]))
+    assert client.last("error") is None
+    send(manager, member, type="set_color", color=1.0)  # tambien en otros mensajes
+    assert client.last("error")["code"] == "wrong_phase"  # llego a la logica, no fallo por tipo

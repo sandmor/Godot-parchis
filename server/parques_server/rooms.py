@@ -178,6 +178,8 @@ class RoomManager:
         try:
             if not isinstance(message, dict) or not isinstance(message.get("type"), str):
                 raise GameError("bad_request", "Mensaje invalido.")
+            # Godot's JSON parser yields floats for every number: accept 2.0 as 2.
+            message = {k: int(v) if isinstance(v, float) and v.is_integer() else v for k, v in message.items()}
             handler = getattr(self, f"_on_{message['type']}", None)
             if handler is None:
                 raise GameError("bad_request", f"Tipo desconocido: {message['type']}")
