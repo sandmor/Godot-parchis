@@ -49,7 +49,7 @@ si no, `error` con `not_your_turn`.
 
 | Cliente -> servidor | Cuando |
 |---|---|
-| `{"type":"roll"}` | fase `opening` o `await_roll`. **El servidor tira los dados.** |
+| `{"type":"roll"}` | fase `opening` o `await_roll`. **El servidor tira los dados** (ver "Dados fisicos"). |
 | `{"type":"move","pawn":0,"mask":1}` | fase `move`; `pawn`/`mask` deben salir de `legal_moves`. `mask`: 1 = dado 1, 2 = dado 2, 3 = ambos (o liberar ficha con pares) |
 | `{"type":"bonus","pawn":2}` | fase `bonus` (tercer par seguido) |
 
@@ -64,10 +64,32 @@ si no, `error` con `not_your_turn`.
  "event":{"type":"rolled|moved|bonus|started","seat":0,"auto":false, "...":"..."}}
 ```
 - `pawns[seat][i]`: -1 carcel, 0 salida, 89 (`GOAL`) llegada. Mismos valores que `ParquesRules.gd`.
-- `event` sirve para animar: `rolled{dice}` (el cliente anima los dados para que
-  caigan en esos valores), `moved{pawn,mask,from,to,captured}`, `bonus{pawn}`.
+- `event` sirve para animar: `rolled{dice,throw}` (reproduccion fisica, ver "Dados fisicos"), `moved{pawn,mask,from,to,captured}`, `bonus{pawn}`.
   `auto:true` = jugada hecha por el servidor por un jugador ausente.
 - Fin: `state.phase == "game_over"` y `state.winner`.
+
+## Dados fisicos
+
+El servidor **simula la tirada fisica** (`dice_sim.py`, en un hilo del pool) con
+parametros de lanzamiento aleatorios: el valor de cada dado es la cara que queda
+arriba, no se elige. El evento `rolled` trae la reproduccion para que todos los
+clientes vean exactamente la misma tirada:
+
+```json
+"event":{"type":"rolled","seat":0,"dice":[3,5],"auto":false,
+ "throw":{"fps":60,"frames":214,"duration":3.55,
+          "data":"<base64>","events":[[0.42,0,3.1],[0.9,1,1.7]]}}
+```
+- `data`: `frames` cuadros; cada cuadro = dado 0 y dado 1; cada dado 13 bytes, little-endian:
+  `int16 x,y,z` (÷4096 = unidades del mundo, mismo origen que `DiceThrow.tscn`: suelo en y=0),
+  `uint8 i` (indice del componente mayor del cuaternion `w,x,y,z`) y 3 `int16`
+  (÷`32767/sqrt(.5)`) con los otros tres componentes en orden. El cuarto se
+  reconstruye por norma 1 (positivo). Interpolar posicion lineal y rotacion con slerp.
+- `events`: `[t, dado, fuerza]` en cada impacto fuerte (t en segundos), para sonido y destellos.
+- El ultimo cuadro es la pose final; la cara superior coincide con `dice`.
+- `game_state` ya contiene el resultado: el cliente debe **retener el estado
+  visible hasta terminar la reproduccion** (`duration` s). Mientras vuelan los
+  dados, otro `roll` devuelve `wrong_phase`.
 
 ## Errores
 `{"type":"error","code":"...","message":"..."}`. Codigos: `bad_request`, `bad_token`,

@@ -8,12 +8,13 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
 from parques_server.rooms import RoomManager
+from tests.conftest import quick_throw
 from parques_server.server import _process_request, make_handler
 
 
 @pytest.fixture
 async def url():
-    manager = RoomManager(grace_seconds=5, autoplay_delay=0, rng=random.Random(3))
+    manager = RoomManager(grace_seconds=5, autoplay_delay=0, rng=random.Random(3), dice_roller=quick_throw)
     async with serve(make_handler(manager), "127.0.0.1", 0, max_size=4096,
                      process_request=_process_request) as server:
         port = server.sockets[0].getsockname()[1]

@@ -10,9 +10,11 @@ import logging
 import random
 import secrets
 import time
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
+from .dice_sim import Throw, simulate_throw
 from .rules import FINISHED, ParquesRules
 
 log = logging.getLogger("parques")
@@ -20,6 +22,7 @@ log = logging.getLogger("parques")
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # sin 0/O/1/I
 CODE_LENGTH = 5
 MAX_NAME = 20
+ROLL_RESULT_HOLD = 0.6  # pausa tras caer los dados, igual que el cliente
 
 
 class Client(Protocol):
@@ -64,6 +67,8 @@ class Room:
     seats: list[Member] = field(default_factory=list)  # asiento -> miembro
     created_at: float = field(default_factory=time.time)
     autoplay_handle: Optional[asyncio.TimerHandle] = None
+    rolling: bool = False  # hay una tirada simulandose (los dados en el aire)
+    hold_until: float = 0.0  # time.monotonic() hasta el que los clientes animan la ultima tirada
 
     def alive_members(self) -> list[Member]:
         return [m for m in self.members if not m.abandoned]
@@ -75,10 +80,17 @@ class RoomManager:
         grace_seconds: float = 60.0,
         autoplay_delay: float = 1.2,
         rng: Optional[random.Random] = None,
+        executor: Optional[Executor] = None,
+        dice_roller: Callable[[random.Random], Throw] = simulate_throw,
     ) -> None:
         self.grace_seconds = grace_seconds
         self.autoplay_delay = autoplay_delay
         self.rng = rng or random.Random()
+        # Con `executor` las tareas pesadas (simulacion de dados) corren en hilos
+        # y no bloquean el bucle de red. Sin el, se ejecutan en linea (tests).
+        self.executor = executor
+        self.dice_roller = dice_roller
+        self._tasks: set[asyncio.Future] = set()
         self.rooms: dict[str, Room] = {}
         self.sessions: dict[str, Member] = {}  # token -> miembro
 
@@ -233,8 +245,7 @@ class RoomManager:
         rules = room.rules
         if rules.phase not in ("opening", "await_roll"):
             raise GameError("wrong_phase", "Ahora no se puede tirar.")
-        a, b = self.rng.randint(1, 6), self.rng.randint(1, 6)
-        self._do_roll(room, seat, a, b)
+        self._start_roll(room, seat)
 
     def _on_move(self, member: Member, msg: dict) -> None:
         room, seat = self._require_turn(member)
@@ -260,11 +271,65 @@ class RoomManager:
             raise GameError("wrong_phase", "La partida no ha terminado.")
         self._reset_to_lobby(room)
 
+    # ============================================================ hilos
+    def _offload(self, work: Callable[[], Any], then: Callable[[Any], None]) -> None:
+        """Ejecuta `work` (en un hilo si hay executor) y luego `then(resultado)` en el bucle."""
+        if self.executor is None:
+            then(work())
+            return
+        future = asyncio.get_running_loop().run_in_executor(self.executor, work)
+
+        async def finish() -> None:
+            try:
+                result = await future
+            except Exception:  # pragma: no cover - defensivo
+                log.exception("Fallo una tarea en segundo plano")
+                return
+            then(result)
+
+        task = asyncio.ensure_future(finish())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def settle(self) -> None:
+        """Espera a que terminen las tareas en segundo plano (para tests y cierre)."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
     # ============================================================ acciones de juego
-    def _do_roll(self, room: Room, seat: int, a: int, b: int, auto: bool = False) -> None:
+    def _start_roll(self, room: Room, seat: int, auto: bool = False) -> None:
+        """Simula la tirada fisica (el unico azar de los dados) y luego la aplica a las reglas."""
+        if room.rolling:
+            raise GameError("wrong_phase", "Los dados ya estan en el aire.")
+        room.rolling = True
+        throw_rng = random.Random(self.rng.getrandbits(64))
+        self._offload(
+            lambda: self.dice_roller(throw_rng),
+            lambda throw: self._finish_roll(room, seat, throw, auto),
+        )
+
+    def _finish_roll(self, room: Room, seat: int, throw: Throw, auto: bool) -> None:
+        room.rolling = False
+        if room.status != "playing" or room.code not in self.rooms:
+            return
+        try:
+            self._do_roll(room, seat, throw.values[0], throw.values[1], auto=auto, throw=throw)
+        except GameError:  # pragma: no cover - defensivo
+            log.exception("Tirada descartada en %s", room.code)
+            self._schedule_autoplay(room)
+
+    def _do_roll(
+        self, room: Room, seat: int, a: int, b: int, auto: bool = False, throw: Optional[Throw] = None
+    ) -> None:
         if not room.rules.roll(a, b):
             raise GameError("wrong_phase", "Tirada rechazada.")
-        self._after_action(room, {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto})
+        event: dict[str, Any] = {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto}
+        hold = 0.0
+        if throw is not None:
+            event["throw"] = throw.to_payload()
+            if throw.duration > 0:  # sin reproduccion no hay que esperar a nadie
+                hold = throw.duration + ROLL_RESULT_HOLD
+        self._after_action(room, event, hold=hold)
 
     def _do_move(self, room: Room, seat: int, pawn: int, mask: int, auto: bool = False) -> None:
         rules = room.rules
@@ -294,7 +359,9 @@ class RoomManager:
             raise GameError("illegal_move", "Ficha invalida para el bonus.")
         self._after_action(room, {"type": "bonus", "seat": seat, "pawn": pawn, "auto": auto})
 
-    def _after_action(self, room: Room, event: dict) -> None:
+    def _after_action(self, room: Room, event: dict, hold: float = 0.0) -> None:
+        if hold:
+            room.hold_until = time.monotonic() + hold
         if room.rules.phase == "game_over":
             room.status = "finished"
             self._broadcast_room(room)
@@ -304,13 +371,15 @@ class RoomManager:
     # ============================================================ autoplay
     def _schedule_autoplay(self, room: Room) -> None:
         """Si le toca a alguien que abandono, el servidor juega por el."""
-        if room.autoplay_handle is not None or room.status != "playing":
+        if room.autoplay_handle is not None or room.status != "playing" or room.rolling:
             return
         seat = room.rules.current_player
         if not room.seats[seat].abandoned:
             return
         loop = asyncio.get_running_loop()
-        room.autoplay_handle = loop.call_later(self.autoplay_delay, self._autoplay_step, room)
+        # Espera a que los clientes terminen de animar la tirada anterior.
+        wait = max(0.0, room.hold_until - time.monotonic())
+        room.autoplay_handle = loop.call_later(self.autoplay_delay + wait, self._autoplay_step, room)
 
     def _autoplay_step(self, room: Room) -> None:
         room.autoplay_handle = None
@@ -322,7 +391,7 @@ class RoomManager:
             return
         try:
             if rules.phase in ("opening", "await_roll"):
-                self._do_roll(room, seat, self.rng.randint(1, 6), self.rng.randint(1, 6), auto=True)
+                self._start_roll(room, seat, auto=True)
             elif rules.phase == "move":
                 moves = rules.legal_moves()
                 releases = [m for m in moves if m["kind"] == "release"]

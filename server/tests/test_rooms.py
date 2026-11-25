@@ -1,7 +1,7 @@
 import asyncio
 
 from parques_server.rooms import RoomManager
-from tests.conftest import new_player
+from tests.conftest import new_player, quick_throw
 
 
 def send(manager, member, **msg):
@@ -131,7 +131,7 @@ def test_full_game_through_manager(manager):
 
 
 async def test_disconnect_resume_within_grace():
-    mgr = RoomManager(grace_seconds=5, autoplay_delay=0)
+    mgr = RoomManager(grace_seconds=5, autoplay_delay=0, dice_roller=quick_throw)
     code, players = setup_room(mgr, 2)
     (hc, host), (jc, joiner) = players
     send(mgr, host, type="start_game")
@@ -147,7 +147,7 @@ async def test_disconnect_resume_within_grace():
 
 
 async def test_grace_expiry_triggers_autoplay_and_finishes_game():
-    mgr = RoomManager(grace_seconds=0.01, autoplay_delay=0.0)
+    mgr = RoomManager(grace_seconds=0.01, autoplay_delay=0.0, dice_roller=quick_throw)
     code, players = setup_room(mgr, 2)
     (hc, host), (jc, joiner) = players
     send(mgr, host, type="start_game")
@@ -182,3 +182,55 @@ def test_lobby_leave_transfers_host_and_closes_empty(manager):
     assert jc.last("room_state")["room"]["host_id"] == joiner.player_id
     send(manager, joiner, type="leave_room")
     assert code not in manager.rooms
+
+
+def test_roll_event_carries_physical_playback():
+    from parques_server.dice_sim import unpack_frame, FRAME_STRUCT
+
+    mgr = RoomManager(autoplay_delay=0.0, rng=__import__("random").Random(11))  # simulador real
+    code, players = setup_room(mgr, 2)
+    (hc, host), (jc, joiner) = players
+    send(mgr, host, type="start_game")
+    first = mgr.rooms[code].rules.current_player
+    actor = (host, joiner)[first]
+    send(mgr, actor, type="roll")
+    event = hc.last("game_state")["event"]
+    assert event["type"] == "rolled" and all(1 <= d <= 6 for d in event["dice"])
+    throw = event["throw"]
+    import base64
+
+    blob = base64.b64decode(throw["data"])
+    assert len(blob) == throw["frames"] * 2 * FRAME_STRUCT.size
+    assert throw["fps"] == 60 and throw["duration"] > 1.0
+    # Los dos clientes reciben exactamente la misma reproduccion.
+    assert jc.last("game_state")["event"]["throw"] == throw
+    # El estado de reglas usa los valores de la fisica.
+    assert mgr.rooms[code].rules.last_roll == event["dice"]
+
+
+async def test_roll_runs_in_a_worker_thread_and_blocks_double_roll():
+    import random
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    seen = []
+
+    def roller(rng):
+        seen.append(threading.current_thread().name)
+        return quick_throw(rng)
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="dice") as pool:
+        mgr = RoomManager(autoplay_delay=0.0, rng=random.Random(5), executor=pool, dice_roller=roller)
+        code, players = setup_room(mgr, 2)
+        (hc, host), (jc, joiner) = players
+        send(mgr, host, type="start_game")
+        room = mgr.rooms[code]
+        actor = (host, joiner)[room.rules.current_player]
+        actor_client = (hc, jc)[room.rules.current_player]
+        send(mgr, actor, type="roll")
+        send(mgr, actor, type="roll")  # los dados ya estan en el aire
+        assert actor_client.last("error")["code"] == "wrong_phase"
+        await mgr.settle()
+        assert seen and seen[0].startswith("dice")
+        assert len(seen) == 1
+        assert room.rules.last_roll and not room.rolling

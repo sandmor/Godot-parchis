@@ -2,7 +2,13 @@ import random
 
 import pytest
 
+from parques_server.dice_sim import Throw
 from parques_server.rooms import RoomManager
+
+
+def quick_throw(rng: random.Random) -> Throw:
+    """Tirada sin fisica para tests de reglas y salas (rapida)."""
+    return Throw(values=[rng.randint(1, 6), rng.randint(1, 6)], fps=60, frames=1, duration=0.0, data=b"")
 
 
 class FakeClient:
@@ -23,7 +29,7 @@ class FakeClient:
 
 @pytest.fixture
 def manager():
-    return RoomManager(grace_seconds=0.05, autoplay_delay=0.0, rng=random.Random(7))
+    return RoomManager(grace_seconds=0.05, autoplay_delay=0.0, rng=random.Random(7), dice_roller=quick_throw)
 
 
 def new_player(manager):
