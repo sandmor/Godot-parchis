@@ -34,6 +34,9 @@ var accounts_enabled := true
 var room: Dictionary = {}
 var my_seat := -1
 var last_game_state: Dictionary = {}
+## Game messages received since the match started, until the match scene takes over
+## (the scene needs a moment to load and must not miss a bot's first move).
+var match_log: Array[Dictionary] = []
 ## Seconds to add to the local clock to get the room's synchronized time (Berkeley).
 var clock_offset := 0.0
 var last_rtt := 0.0
@@ -93,6 +96,7 @@ func _reset_session() -> void:
 	room = {}
 	my_seat = -1
 	last_game_state = {}
+	match_log.clear()
 	clock_offset = 0.0
 	in_online_match = false
 
@@ -212,9 +216,15 @@ func handle_message(message: Dictionary) -> void:
 			room = {}
 			my_seat = -1
 			last_game_state = {}
+			match_log.clear()
 			room_left.emit()
 		"game_state":
 			last_game_state = message
+			var event: Variant = message.get("event")
+			if event is Dictionary and str(event.get("type")) == "started":
+				match_log.clear()
+			elif not in_online_match:
+				match_log.append(message)
 			game_message.emit(message)
 		"chat":
 			chat_received.emit(message.get("from", {}), str(message.get("text", "")))

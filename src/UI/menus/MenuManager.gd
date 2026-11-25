@@ -17,6 +17,11 @@ func _ready() -> void:
 	# Initially show only the main menu.
 	_hide_all_screens()
 	push_screen(main_menu)
+	if MatchConfig.return_to_room and NetClient.is_connected_to_server:
+		# Back from an online match: land on the room lobby for a rematch.
+		MatchConfig.return_to_room = false
+		push_screen(multiplayer_menu)
+		multiplayer_menu.open()
 
 func _hide_all_screens() -> void:
 	main_menu.visible = false
@@ -46,7 +51,7 @@ func _connect_signals() -> void:
 	main_menu.local_selected.connect(func() -> void: push_screen(local_setup))
 	main_menu.multiplayer_selected.connect(func() -> void:
 		push_screen(multiplayer_menu)
-		multiplayer_menu.show_view("mode")
+		multiplayer_menu.open()
 	)
 	main_menu.options_selected.connect(func() -> void: push_screen(options_menu))
 	main_menu.tutorial_selected.connect(_on_tutorial_selected)
@@ -58,8 +63,7 @@ func _connect_signals() -> void:
 	
 	# MultiplayerMenu signals
 	multiplayer_menu.back_to_main_requested.connect(func() -> void: pop_screen())
-	multiplayer_menu.host_started.connect(_on_host_started)
-	multiplayer_menu.join_requested.connect(_on_join_requested)
+	multiplayer_menu.online_match_started.connect(_on_online_match_started)
 	
 	# OptionsMenu signals
 	options_menu.back_pressed.connect(func() -> void: pop_screen())
@@ -79,9 +83,7 @@ func _on_start_local_game(players_data: Array[Dictionary]) -> void:
 	MatchConfig.set_local_match(players_data)
 	get_tree().change_scene_to_file("res://MainGame.tscn")
 
-func _on_host_started(config: Dictionary) -> void:
-	print("[MenuManager] Multiplayer room simulation started: %s" % str(config))
-
-func _on_join_requested(code: String, player_data: Dictionary) -> void:
-	print("[MenuManager] Simulated connection to room %s for %s" % [code, player_data.name])
-
+func _on_online_match_started() -> void:
+	print("[MenuManager] Online match started; opening MainGame.tscn...")
+	MatchConfig.set_online_match()
+	get_tree().change_scene_to_file("res://MainGame.tscn")

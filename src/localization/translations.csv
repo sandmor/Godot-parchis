@@ -288,3 +288,68 @@ RULES_DOUBLE_AGAIN,Doubles: roll again (%d/3).,Dobles: lanza de nuevo (%d/3).
 RULES_BONUS,Bonus pawn reached the goal. Roll again.,La ficha elegida llegó a la meta. Lanza de nuevo.
 RULES_WINNER,%s wins! All four pawns reached the goal.,¡%s gana! Las cuatro fichas llegaron a la meta.
 RULES_NEXT_TURN,%s's turn. Roll the dice.,Turno de %s. Lanza los dados.
+CHAT_PLACEHOLDER,Say something…,Escribe un mensaje…
+CHAT_SEND,Send,Enviar
+NET_SUBTITLE,Play over the network against friends and bots,Juega en red contra amigos y bots
+NET_SERVER_ADDRESS,Server address:,Dirección del servidor:
+NET_CONNECT,Connect to server,Conectar al servidor
+NET_CONNECTING,Connecting…,Conectando…
+NET_CONNECT_FAILED,Could not connect to %s.,No se pudo conectar a %s.
+NET_LOST,The connection to the server was lost.,Se perdió la conexión con el servidor.
+NET_RECONNECTING,Connection lost. Reconnecting…,Conexión perdida. Reconectando…
+NET_CONNECTED_TO,Connected to %s,Conectado a %s
+NET_USERNAME,Username,Usuario
+NET_PASSWORD,Password,Contraseña
+NET_LOGIN,Log in,Iniciar sesión
+NET_REGISTER,Register,Registrarse
+NET_CREDENTIALS_REQUIRED,Enter your username and password.,Escribe tu usuario y contraseña.
+NET_GUEST_NAME,Or play without an account:,O juega sin cuenta:
+NET_PLAY_GUEST,Play as guest,Jugar como invitado
+NET_DISCONNECT,Disconnect,Desconectar
+NET_SIGNED_IN,Signed in as %s,Sesión iniciada como %s
+NET_OPEN_ROOMS,Open rooms,Salas abiertas
+NET_REFRESH,Refresh,Actualizar
+NET_NO_ROOMS,No open rooms. Create one!,No hay salas abiertas. ¡Crea una!
+NET_ROOM_ENTRY,%s · host %s · %d/%d players,%s · anfitrión %s · %d/%d jugadores
+NET_STATS,Statistics,Estadísticas
+NET_MY_STATS,My statistics,Mis estadísticas
+NET_STATS_LINE,Games: %d · Wins: %d · Win rate: %.0f%%,Partidas: %d · Victorias: %d · Tasa de victorias: %.0f%%
+NET_NO_MATCHES,No finished matches yet.,Aún no hay partidas terminadas.
+NET_MATCH_ROW,%s · %d players · %s · %d/4 pawns home · winner: %s,%s · %d jugadores · %s · %d/4 fichas en meta · ganó: %s
+NET_WON,Won,Ganada
+NET_LOST_MATCH,Lost,Perdida
+NET_ABANDONED,Abandoned,Abandonada
+NET_LEADERBOARD,Top winners,Más victorias
+NET_BOARD_ROW,#%d  %s — %d wins in %d games (%.0f%%),#%d  %s — %d victorias en %d partidas (%.0f%%)
+NET_WIN_CHANCE,Chance to win,Probabilidad de ganar
+NET_ASK,Estimate,Calcular
+NET_WIN_CHANCE_LINE,%s: %.1f%% chance to win their next game (a table of %d: pure luck is %.0f%%; %d games played).,%s: %.1f%% de probabilidad de ganar su próxima partida (mesa de %d: el azar puro es %.0f%%; %d partidas jugadas).
+NET_ADD_BOT,Add bot,Agregar bot
+NET_REMOVE,Remove,Quitar
+NET_LEAVE_ROOM,Leave room,Salir de la sala
+NET_BOT,BOT,BOT
+NET_OFFLINE,OFFLINE,SIN CONEXIÓN
+NET_YOU,YOU,TÚ
+NET_WAITING_FOR,Waiting for %s,Esperando a %s
+NET_LEAVE_MATCH,Leave match,Salir de la partida
+NET_LEAVE_MATCH_TIP,Leave this online match and return to the menus.,Abandona esta partida en línea y vuelve a los menús.
+NET_RECOMMEND,Recommend a move,Recomendar jugada
+NET_RECOMMEND_TIP,Ask the server for the best move and why.,Pregunta al servidor cuál es la mejor jugada y por qué.
+NET_CLOCK,Clock adjusted %+.1f ms · RTT %.0f ms,Reloj ajustado %+.1f ms · RTT %.0f ms
+NET_ERR_BAD_CREDENTIALS,Wrong username or password.,Usuario o contraseña incorrectos.
+NET_ERR_USERNAME_TAKEN,That username is already registered.,Ese usuario ya está registrado.
+NET_ERR_BAD_USERNAME,"Username: 3-20 letters, numbers, _ or -.","Usuario: de 3 a 20 letras, números, _ o -."
+NET_ERR_BAD_PASSWORD,The password needs at least 6 characters.,La contraseña necesita al menos 6 caracteres.
+NET_ERR_AUTH_REQUIRED,Log in or register to play.,Inicia sesión o regístrate para jugar.
+NET_ERR_ALREADY_LOGGED_IN,That account is already in use.,Esa cuenta ya está en uso.
+NET_ERR_TOO_MANY_ATTEMPTS,Too many failed attempts. Reconnect to try again.,Demasiados intentos fallidos. Reconecta para intentar de nuevo.
+NET_ERR_ROOM_NOT_FOUND,No room with that code.,No existe una sala con ese código.
+NET_ERR_ROOM_FULL,The room is full.,La sala está llena.
+NET_ERR_GAME_IN_PROGRESS,That match has already started.,Esa partida ya comenzó.
+NET_ERR_COLOR_TAKEN,That color is taken.,Ese color ya está ocupado.
+NET_ERR_NOT_HOST,Only the host can do that.,Solo el anfitrión puede hacer eso.
+NET_ERR_NOT_ENOUGH_PLAYERS,At least two players are needed.,Hacen falta al menos dos jugadores.
+NET_ERR_NOT_YOUR_TURN,It is not your turn.,No es tu turno.
+NET_ERR_UNKNOWN_USER,No such user.,No existe ese usuario.
+NET_ERR_NO_DATABASE,This server has no accounts database.,Este servidor no tiene base de datos de usuarios.
+NET_ERR_ALREADY_IN_ROOM,You are already in a room.,Ya estás en una sala.
