@@ -22,6 +22,8 @@ def main() -> None:
                         help="permite jugar sin registrarse (por defecto hace falta cuenta)")
     parser.add_argument("--sync-timeout", type=float, default=2.0,
                         help="segundos maximos de la ronda de Berkeley al iniciar (0 = sin sincronizar)")
+    parser.add_argument("--hold-factor", type=float, default=1.0,
+                        help="escala la espera de bots/ausentes tras cada tirada (0 = sin esperar; para pruebas)")
     parser.add_argument("--workers", type=int, default=4,
                         help="hilos para tareas pesadas (simulacion de dados)")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -36,6 +38,7 @@ def main() -> None:
             autoplay_delay=args.autoplay_delay,
             executor=pool,
             sync_timeout=args.sync_timeout,
+            hold_factor=args.hold_factor,
             db=Database(args.db),
             require_auth=not args.allow_guests,
         )

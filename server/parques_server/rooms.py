@@ -127,6 +127,7 @@ class RoomManager:
         require_auth: bool = False,
         sync_timeout: float = 0.0,
         clock: Callable[[], float] = time.time,
+        hold_factor: float = 1.0,
     ) -> None:
         self.grace_seconds = grace_seconds
         self.autoplay_delay = autoplay_delay
@@ -136,6 +137,7 @@ class RoomManager:
         self.executor = executor
         self.dice_roller = dice_roller
         self.db = db
+        self.hold_factor = hold_factor  # escala la espera de la animacion de dados (0 = no esperar)
         self.sync_timeout = sync_timeout  # 0 desactiva la sincronizacion de relojes
         self.clock = clock
         self._sync_ids = 0
@@ -669,7 +671,7 @@ class RoomManager:
         if throw is not None:
             event["throw"] = throw.to_payload()
             if throw.duration > 0:  # sin reproduccion no hay que esperar a nadie
-                hold = throw.duration + ROLL_RESULT_HOLD
+                hold = (throw.duration + ROLL_RESULT_HOLD) * self.hold_factor
         self._after_action(room, event, hold=hold)
 
     def _do_move(self, room: Room, seat: int, pawn: int, mask: int, auto: bool = False) -> None:
