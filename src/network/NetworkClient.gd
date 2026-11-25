@@ -57,6 +57,20 @@ func _ready() -> void:
 	var config := ConfigFile.new()
 	if config.load(CONFIG_PATH) == OK:
 		server_url = str(config.get_value("server", "url", DEFAULT_URL))
+	if OS.has_feature("web"):
+		server_url = _web_server_url(server_url)
+
+## In a browser the page tells where its server is: `?server=wss://host`, otherwise the
+## page's own origin (a reverse proxy serving both), with ws:// or wss:// to match.
+func _web_server_url(fallback: String) -> String:
+	var requested: Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('server')")
+	if typeof(requested) == TYPE_STRING and not str(requested).is_empty():
+		return str(requested)
+	var host: Variant = JavaScriptBridge.eval("window.location.host")
+	var secure: Variant = JavaScriptBridge.eval("window.location.protocol === 'https:'")
+	if typeof(host) == TYPE_STRING and not str(host).is_empty():
+		return ("wss://" if secure == true else "ws://") + str(host)
+	return fallback
 
 func save_server_url(url: String) -> void:
 	server_url = url.strip_edges()

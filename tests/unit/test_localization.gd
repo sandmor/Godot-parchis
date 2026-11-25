@@ -100,7 +100,7 @@ func _test_menus() -> void:
 			{"player_id": "me", "name": "Ana", "color": 0, "connected": true, "abandoned": false, "bot": false, "seat": null},
 			{"player_id": "b1", "name": "Bot Alfa", "color": 2, "connected": true, "abandoned": false, "bot": true, "seat": null}]},
 		"you": {"player_id": "me", "seat": null}})
-	var room_menu: MultiplayerMenu = menus.multiplayer_menu
+	var room_menu = menus.multiplayer_menu
 	room_menu.open()
 	check(room_menu._view == "room", "A session inside a room opens the room lobby")
 	for locale in ["es", "en"]:
