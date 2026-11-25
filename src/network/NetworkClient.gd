@@ -1,0 +1,242 @@
+extends Node
+## WebSocket client for the Python game server (server/PROTOCOL.md).
+## Registered as the NetClient autoload. It owns the connection, the session
+## (account, room, seat), the Berkeley clock offset, and turns server messages
+## into signals. It never decides anything about the game: the server does.
+
+signal connection_changed(connected: bool)
+signal connect_failed(url: String)
+signal server_error(code: String, message: String)
+signal auth_changed
+signal room_changed
+signal room_left
+signal game_message(message: Dictionary)
+signal chat_received(sender: Dictionary, text: String)
+signal room_list_received(rooms: Array)
+signal stats_received(stats: Dictionary)
+signal leaderboard_received(players: Array)
+signal win_probability_received(estimate: Dictionary)
+signal recommendation_received(recommendation: Dictionary)
+signal clock_synced(adjust: float, rtt: float)
+
+const CONFIG_PATH := "user://network.cfg"
+const DEFAULT_URL := "ws://127.0.0.1:8765"
+const PING_EVERY := 15.0
+const RECONNECT_EVERY := 2.0
+const RECONNECT_FOR := 60.0
+
+var server_url := DEFAULT_URL
+var is_connected_to_server := false
+var player_id := ""
+var user: Dictionary = {}
+var auth_required := true
+var accounts_enabled := true
+var room: Dictionary = {}
+var my_seat := -1
+var last_game_state: Dictionary = {}
+## Seconds to add to the local clock to get the room's synchronized time (Berkeley).
+var clock_offset := 0.0
+var last_rtt := 0.0
+## True while the 3D match scene runs an online game (set by MatchConfig/GameController).
+var in_online_match := false
+
+var _peer := WebSocketPeer.new()
+var _wanted := false
+var _was_open := false
+var _token := ""
+var _resume_token := ""
+var _since_ping := 0.0
+var _reconnect_timer := 0.0
+var _reconnect_budget := 0.0
+var _ping_sent_at := 0.0
+
+func _ready() -> void:
+	var config := ConfigFile.new()
+	if config.load(CONFIG_PATH) == OK:
+		server_url = str(config.get_value("server", "url", DEFAULT_URL))
+
+func save_server_url(url: String) -> void:
+	server_url = url.strip_edges()
+	var config := ConfigFile.new()
+	config.set_value("server", "url", server_url)
+	config.save(CONFIG_PATH)
+
+# ------------------------------------------------------------------ connection
+func connect_to_server(url: String = "") -> void:
+	if not url.is_empty():
+		server_url = url.strip_edges()
+	_wanted = true
+	_resume_token = ""
+	_open()
+
+func _open() -> void:
+	_peer = WebSocketPeer.new()
+	_was_open = false
+	var error := _peer.connect_to_url(server_url)
+	if error != OK:
+		_wanted = false
+		connect_failed.emit(server_url)
+
+func disconnect_from_server() -> void:
+	_wanted = false
+	_resume_token = ""
+	_peer.close()
+	_reset_session()
+	if is_connected_to_server:
+		is_connected_to_server = false
+		connection_changed.emit(false)
+
+func _reset_session() -> void:
+	_token = ""
+	player_id = ""
+	user = {}
+	room = {}
+	my_seat = -1
+	last_game_state = {}
+	clock_offset = 0.0
+	in_online_match = false
+
+func _process(delta: float) -> void:
+	if _wanted or _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
+		_peer.poll()
+	match _peer.get_ready_state():
+		WebSocketPeer.STATE_OPEN:
+			_was_open = true
+			while _peer.get_available_packet_count() > 0:
+				handle_text(_peer.get_packet().get_string_from_utf8())
+			_since_ping += delta
+			if _since_ping >= PING_EVERY:
+				_since_ping = 0.0
+				_ping_sent_at = Time.get_unix_time_from_system()
+				send("ping", {"t": _ping_sent_at})
+		WebSocketPeer.STATE_CLOSED:
+			if _was_open:
+				_was_open = false
+				_on_connection_lost()
+			elif _wanted:
+				_retry_or_fail(delta)
+
+func _on_connection_lost() -> void:
+	var had_session := not _token.is_empty() and not room.is_empty()
+	if is_connected_to_server:
+		is_connected_to_server = false
+		connection_changed.emit(false)
+	if _wanted and had_session:
+		# Keep the seat: the server holds it for a grace period (see --grace).
+		_resume_token = _token
+		_reconnect_budget = RECONNECT_FOR
+		_reconnect_timer = 0.0
+	else:
+		_wanted = false
+		_reset_session()
+
+func _retry_or_fail(delta: float) -> void:
+	if _resume_token.is_empty():
+		_wanted = false
+		connect_failed.emit(server_url)
+		return
+	_reconnect_budget -= delta
+	if _reconnect_budget <= 0.0:
+		_wanted = false
+		_resume_token = ""
+		_reset_session()
+		room_left.emit()
+		connect_failed.emit(server_url)
+		return
+	_reconnect_timer -= delta
+	if _reconnect_timer <= 0.0:
+		_reconnect_timer = RECONNECT_EVERY
+		_open()
+
+func send(type: String, fields: Dictionary = {}) -> void:
+	if _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return
+	var message := fields.duplicate()
+	message["type"] = type
+	_peer.send_text(JSON.stringify(message))
+
+# ------------------------------------------------------------------ session helpers
+func now() -> float:
+	return Time.get_unix_time_from_system() + clock_offset
+
+## Waits until the room's synchronized clock reaches `timestamp` (all clients start together).
+func wait_until(timestamp: float, max_wait: float = 1.5) -> void:
+	var remaining := clampf(timestamp - now(), 0.0, max_wait)
+	if remaining > 0.0:
+		await get_tree().create_timer(remaining).timeout
+
+func is_host() -> bool:
+	return not room.is_empty() and str(room.get("host_id", "")) == player_id
+
+func members() -> Array:
+	return room.get("members", [])
+
+func is_logged_in() -> bool:
+	return not user.is_empty()
+
+# ------------------------------------------------------------------ incoming
+func handle_text(text: String) -> void:
+	var json := JSON.new()
+	if json.parse(text) != OK: # Not an error worth logging: ignore garbage frames.
+		return
+	var parsed: Variant = json.data
+	if typeof(parsed) != TYPE_DICTIONARY or not parsed.has("type"):
+		return
+	handle_message(parsed)
+
+func handle_message(message: Dictionary) -> void:
+	match str(message.type):
+		"welcome":
+			player_id = str(message.get("player_id", ""))
+			_token = str(message.get("token", ""))
+			auth_required = bool(message.get("auth_required", true))
+			accounts_enabled = bool(message.get("accounts", true))
+			if message.get("user") is Dictionary:
+				user = message.user
+			if not is_connected_to_server:
+				is_connected_to_server = true
+				connection_changed.emit(true)
+			if not _resume_token.is_empty() and not bool(message.get("resumed", false)):
+				var old := _resume_token
+				_resume_token = ""
+				send("resume", {"token": old})
+		"auth_ok":
+			user = message.user
+			auth_changed.emit()
+		"room_state":
+			room = message.room
+			var seat: Variant = message.you.get("seat")
+			my_seat = int(seat) if seat != null else -1
+			room_changed.emit()
+		"left_room":
+			room = {}
+			my_seat = -1
+			last_game_state = {}
+			room_left.emit()
+		"game_state":
+			last_game_state = message
+			game_message.emit(message)
+		"chat":
+			chat_received.emit(message.get("from", {}), str(message.get("text", "")))
+		"room_list":
+			room_list_received.emit(message.get("rooms", []))
+		"stats":
+			stats_received.emit(message.get("stats", {}))
+		"leaderboard":
+			leaderboard_received.emit(message.get("players", []))
+		"win_probability":
+			win_probability_received.emit(message.get("estimate", {}))
+		"recommendation":
+			recommendation_received.emit(message)
+		"error":
+			server_error.emit(str(message.get("code", "")), str(message.get("message", "")))
+		"time_request":
+			# Berkeley: answer at once with the raw local clock; the server replies with our adjustment.
+			clock_offset = 0.0
+			send("time_response", {"round": message.round, "t": Time.get_unix_time_from_system()})
+		"time_adjust":
+			clock_offset += float(message.adjust)
+			last_rtt = float(message.get("rtt", 0.0))
+			clock_synced.emit(float(message.adjust), last_rtt)
+		"pong":
+			last_rtt = Time.get_unix_time_from_system() - float(message.get("t", _ping_sent_at))

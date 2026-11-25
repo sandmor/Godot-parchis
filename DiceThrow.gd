@@ -31,6 +31,8 @@ var _pulse_ages := [1.0,1.0]
 var _reveal_time := 1.0
 var _fast := false
 var _recovery_time := 0.0
+var _replaying := false
+var _recorded_values: Array[int] = []
 
 func _ready() -> void:
 	var world := WorldEnvironment.new()
@@ -184,7 +186,7 @@ func _physics_process(delta: float) -> void:
 		pulses[index].scale = Vector3.ONE*(1+age*4)
 		pulse_materials[index].albedo_color = Color(dice[index].emission_color,strength*.45)
 		pulse_materials[index].emission_energy_multiplier = strength*2
-	if _simulating:
+	if _simulating and not _replaying:
 		simulation_time += delta
 		pose_time = minf(simulation_time/3.5,.99)
 		var quiet := simulation_time > .7
@@ -214,7 +216,7 @@ func _physics_process(delta: float) -> void:
 			if absf(upper.position.x)>3.0 or absf(upper.position.z)>2.0: direction = Vector3(-upper.position.x,0,-upper.position.z).normalized()
 			upper.apply_central_force(direction*16)
 		_quiet_time = _quiet_time+delta if quiet else 0.0
-	_update_camera(delta,_simulating)
+	_update_camera(delta,_simulating or _replaying)
 	if _resolved:
 		_reveal_time += delta
 		var amount := clampf(_reveal_time/.18,0,1)
@@ -268,6 +270,7 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1) -> Array[int
 	was_skipped = false
 	_fast = fast
 	if launch_seed >= 0: throw_rng.seed = launch_seed
+	_recorded_values.clear()
 	_prepare(accent)
 	sound_cue.emit("dice_charge")
 	_launch()
@@ -283,6 +286,68 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1) -> Array[int
 	playing = false
 	return _values.duplicate()
 
+## Replays a throw simulated by the server. The dice are driven by the recorded poses
+## (the same on every client); sounds and pulses fire at the recorded impacts.
+func play_recorded(recording: DicePlayback, accent: Color, fast: bool = false) -> Array[int]:
+	if playing or recording == null: return []
+	playing = true
+	_skip = false
+	was_skipped = false
+	_fast = fast
+	_recorded_values.assign(recording.final_values())
+	_prepare(accent)
+	sound_cue.emit("dice_charge")
+	simulation_time = 0
+	_replaying = true
+	for die in dice:
+		die.freeze = true
+		die.contacts_enabled = false
+	var speed := 1.7 if fast else 1.0
+	var next_impact := 0
+	while not _skip and simulation_time < recording.duration:
+		await get_tree().process_frame
+		simulation_time += get_process_delta_time()*speed
+		pose_time = minf(simulation_time/maxf(recording.duration,.01),.99)
+		for index in range(2):
+			var pose := recording.pose(index,simulation_time)
+			dice[index].position = pose.origin
+			dice[index].basis = pose.basis
+		while next_impact < recording.impacts.size() and recording.impacts[next_impact].time <= simulation_time:
+			var impact: Dictionary = recording.impacts[next_impact]
+			_replay_impact(int(impact.die),float(impact.strength))
+			next_impact += 1
+	_replaying = false
+	if not _resolved:
+		for index in range(2):
+			var pose := recording.pose(index,recording.duration)
+			dice[index].position = pose.origin
+			dice[index].basis = pose.basis
+		_resolve()
+		if _values != _recorded_values:
+			push_warning("Server throw disagrees with the replayed faces; using the server values.")
+			for index in range(2):
+				dice[index].position = Vector3(-1.15 if index == 0 else 1.15,.676,0)
+				dice[index].basis = Basis.from_euler(LANDING_ROTATIONS[_recorded_values[index]-1])
+			_values.assign(_recorded_values)
+	result_ready.emit(_values.duplicate())
+	var hold := 0.0
+	while hold < (.12 if fast else .6) and not _skip:
+		hold += get_process_delta_time()
+		await get_tree().process_frame
+	was_skipped = _skip
+	playing = false
+	return _values.duplicate()
+
+func _replay_impact(index: int, strength: float) -> void:
+	var point: Vector3 = dice[index].position
+	collision_log.append({"die":index,"time":simulation_time,"strength":strength,"point":point,"audible":_sound_cooldown <= 0 and not _skip})
+	_pulse_ages[index] = 0.0
+	pulses[index].position = Vector3(point.x,.02,point.z)
+	if _sound_cooldown <= 0 and not _skip:
+		_sound_cooldown = .045
+		sound_cue.emit("dice_impact")
+		collision_cue.emit(clampf(strength/8,.2,1))
+
 func skip() -> void:
 	if not playing or _skip: return
 	_skip = true
@@ -290,7 +355,8 @@ func skip() -> void:
 	if not _resolved:
 		# Explicit skip policy: independent uniform dice, with no settlement wait.
 		for index in range(2):
-			var value := throw_rng.randi_range(1,6)
+			# A server throw already decided its values; local throws pick uniformly.
+			var value := _recorded_values[index] if _recorded_values.size() == 2 else throw_rng.randi_range(1,6)
 			dice[index].freeze = true
 			dice[index].position = Vector3(-1.15 if index == 0 else 1.15,.676,0)
 			dice[index].basis = Basis.from_euler(LANDING_ROTATIONS[value-1])
