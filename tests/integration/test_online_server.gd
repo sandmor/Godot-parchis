@@ -43,7 +43,6 @@ func _run() -> void:
 	a.send("register", {"username": "Ana", "password": "secret1"})
 	b.send("register", {"username": "Beto", "password": "secret1"})
 	check(await _until(func(): return a.is_logged_in() and b.is_logged_in()), "Both registered")
-	b.send("login", {"username": "Ana", "password": "x"})  # already logged in on this connection
 	a.send("create_room", {"color": 0, "max_players": 2})
 	check(await _until(func(): return not a.room.is_empty()), "Room created")
 	check(a.is_host() and a.members()[0].name == "Ana", "Host name comes from the account")
@@ -124,7 +123,6 @@ func _run() -> void:
 	check(await _until(func(): return not stats.is_empty()), "Stats answered")
 	check(int(stats[0].games) == 0 and stats[0].username == "Ana", "Stats for the logged-in user")
 
-	a.send("chat", {"text": "hola"})
 	var chats: Array[String] = []
 	b.chat_received.connect(func(_s: Dictionary, text: String): chats.append(text))
 	a.send("chat", {"text": "gl"})

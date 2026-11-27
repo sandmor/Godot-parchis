@@ -43,8 +43,19 @@ func _run() -> void:
 	client.handle_text('{"no_type":1}')
 	client.handle_message({"type": "left_room"})
 	check(client.room.is_empty() and client.last_game_state.is_empty(), "Leaving clears the room")
-	check(events == ["conn:true", "auth", "room", "room", "clock:-0.250", "err:not_your_turn"] or events.has("err:not_your_turn"),
+	check(events == ["conn:true", "auth", "room", "room", "clock:-0.250", "err:not_your_turn"],
 		"Signals fire for each message type: %s" % [events])
+	check(client.error_text("room_full", "La sala esta llena.") == "The room is full.", "Known error codes are translated")
+	check(client.error_text("brand_new", "Texto del servidor") == "Texto del servidor", "Unknown codes keep the server's text")
+
+	# A resume after the grace period fails: the old room and login are gone.
+	client.handle_message({"type": "auth_ok", "user": {"user_id": 3, "username": "Ana"}})
+	client.handle_message({"type": "room_state", "room": {"code": "ABCDE", "host_id": "ab12", "members": []},
+		"you": {"player_id": "ab12", "seat": 0}})
+	var left := [false]
+	client.room_left.connect(func(): left[0] = true)
+	client.handle_message({"type": "error", "code": "bad_token", "message": "Sesion no encontrada o expirada."})
+	check(left[0] and client.room.is_empty() and not client.is_logged_in() and client.my_seat == -1, "An expired session is dropped")
 
 	# The rules mirror follows a server snapshot exactly.
 	var rules := ParquesRules.new()

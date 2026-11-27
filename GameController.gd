@@ -467,7 +467,7 @@ func _roll_clicked() -> void:
 	await _roll_sequence()
 
 ## The dice sequence: local throws use live physics, online throws replay the server's.
-func _roll_sequence(recording: DicePlayback = null, forced: Array[int] = []) -> void:
+func _roll_sequence(recording: DicePlayback = null, server_values: Array[int] = []) -> void:
 	guide.complete("opening" if game.phase == "opening" else "jail" if _all_jailed() else "roll")
 	_busy = true
 	_clear_highlights()
@@ -481,12 +481,10 @@ func _roll_sequence(recording: DicePlayback = null, forced: Array[int] = []) -> 
 	dice_overlay.show()
 	# Numeric result appears when the cubes have settled, not before the throw.
 	var values: Array[int]
-	if recording != null:
-		values = await dice_stage.play_recorded(recording, board.player_colors[int(player.color)], fast_dice.button_pressed)
+	if not server_values.is_empty():
+		values = await dice_stage.play_recorded(recording, server_values, board.player_colors[int(player.color)], fast_dice.button_pressed)
 	else:
 		values = await dice_stage.play(board.player_colors[int(player.color)], fast_dice.button_pressed, _rng.randi())
-	if not forced.is_empty():
-		values = forced # The server's dice are the truth, whatever was replayed.
 	var a := values[0]
 	var b := values[1]
 	dice_overlay.hide()
@@ -1380,10 +1378,9 @@ func _apply_net_message(message: Dictionary) -> void:
 	if event is Dictionary:
 		match str(event.type):
 			"rolled":
-				var recording: DicePlayback = DicePlayback.from_payload(event.throw) if event.has("throw") else null
-				await NetClient.wait_until(float(event.get("play_at", 0.0)))
+				await NetClient.wait_until(float(event.play_at))
 				var dice: Array[int] = [int(event.dice[0]), int(event.dice[1])]
-				await _roll_sequence(recording, dice)
+				await _roll_sequence(DicePlayback.from_payload(event.throw), dice)
 			"moved":
 				for move in game.legal_moves():
 					if int(move.pawn) == int(event.pawn) and int(move.mask) == int(event.mask):
@@ -1399,11 +1396,11 @@ func _apply_net_message(message: Dictionary) -> void:
 	_busy = false
 	_refresh()
 
-func _on_net_error(_code: String, message: String) -> void:
+func _on_net_error(code: String, message: String) -> void:
 	if _busy and _net_queue.is_empty() and not _net_draining:
 		_busy = false # A rejected request: unlock the board.
 		_refresh()
-	_flash_banner(message)
+	_flash_banner(NetClient.error_text(code, message))
 
 func _flash_banner(text: String, seconds: float = 3.0) -> void:
 	if not is_instance_valid(_net_banner):
@@ -1438,9 +1435,6 @@ func _rematch_pressed() -> void:
 	_back_to_menus()
 
 func _back_to_menus() -> void:
-	if not online and not NetClient.in_online_match:
-		get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")
-		return
 	online = false
 	NetClient.in_online_match = false
 	get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")

@@ -57,7 +57,7 @@ requirement-to-code map are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 - The online-play code (`server/`, `src/network/`, the online parts of
   `GameController.gd`, `MultiplayerMenu.gd` and `DiceThrow.gd`, `docs/`) was written
-  with Claude Code (Anthropic) and reviewed and tested by the team. The recommender is a
+  with Claude Code (Anthropic). The recommender is a
   hand-built heuristic evaluator; no language-model call happens at runtime.
 - Faction portraits were generated from text prompts: see
   [`assets/factions/PORTRAIT_PROMPTS.json`](assets/factions/PORTRAIT_PROMPTS.json).

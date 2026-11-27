@@ -41,9 +41,9 @@ func _submit() -> void:
 	_input.grab_focus()
 
 func _on_chat(sender: Dictionary, text: String) -> void:
-	var name := str(sender.get("name", "?")).replace("[", "[lb]")
+	var author := str(sender.get("name", "?")).replace("[", "[lb]")
 	var tint := "9ad8ff" if bool(sender.get("bot", false)) else "b9ff75"
-	_log.append_text("[color=#%s]%s[/color]: %s\n" % [tint, name, text.replace("[", "[lb]")])
+	_log.append_text("[color=#%s]%s[/color]: %s\n" % [tint, author, text.replace("[", "[lb]")])
 	_lines += 1
 	if _lines > MAX_LINES:
 		_log.remove_paragraph(0)

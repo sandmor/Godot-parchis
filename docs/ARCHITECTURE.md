@@ -90,9 +90,9 @@ classDiagram
     class Member { player_id; user_id; is_bot; connected }
     class ParquesRules { +roll(a,b) +play(pawn,mask) +claim_bonus(pawn) +legal_moves() }
     class Database { +register() +login() +record_match() +user_stats() +leaderboard() +win_probability() }
-    class Strategy { +evaluate_moves() +recommend() +choose_move() }
-    class Berkeley { +berkeley(samples) Result }
-    class DiceSim { +simulate_throw(rng) Throw }
+    class Strategy { <<module>> +evaluate_moves() +recommend() +choose_move() }
+    class Berkeley { <<module>> +berkeley(samples) Result }
+    class DiceSim { <<module>> +simulate_throw(rng) Throw }
     RoomManager "1" o-- "*" Room
     Room "1" o-- "*" Member
     Room --> ParquesRules
@@ -130,12 +130,12 @@ corrects it if the two ever differ.
 | First turn decided by dice, others blocked | `opening` phase; `not_your_turn`; client input gating |
 | Rules (doubles, jail, captures, safe squares, 3 doubles) | `rules.py` / `ParquesRules.gd` |
 | Board drawn on the client, logic on the server | Godot 3D board; server is the only authority |
-| Clock sync with the server (Berkeley) | `timesync.py`, `NetClient`, `docs` above |
+| Clock sync with the server (Berkeley) | `timesync.py`, `NetClient` (sequence above) |
 | Register users, stats of recent matches | `register`/`login`, `stats` |
 | Stats module: top winners, win probability | `leaderboard`, `win_probability` (Bayesian estimate) |
 | Move recommendation with justification | `recommend` (`strategy.py`): ranked moves with reasons, es/en |
 | Bot as one more player; players interact | `add_bot`, `chat`, bots comment on the game |
 | Graphical board (+20%), Unity-class engine (+50%) | Godot 4 3D |
-| Cloud deployment (+30%), web client | Web export + `wss://` behind a reverse proxy (see the server README) |
-| Mobile client | Android export preset (`export_presets.cfg`) |
+| Cloud deployment (+30%), web client | Web export, `server/Dockerfile`, `wss://` reverse proxy (not deployed yet) |
+| Mobile client | Android export preset (`export_presets.cfg`; not tested on a device) |
 | Class and architecture diagrams, AI references | this file; "AI-assisted work" in the README |

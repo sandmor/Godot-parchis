@@ -57,20 +57,20 @@ func _ready() -> void:
 	var config := ConfigFile.new()
 	if config.load(CONFIG_PATH) == OK:
 		server_url = str(config.get_value("server", "url", DEFAULT_URL))
+	elif OS.has_feature("web"):
+		server_url = _page_origin_url()
 	if OS.has_feature("web"):
-		server_url = _web_server_url(server_url)
+		var requested: Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('server')")
+		if typeof(requested) == TYPE_STRING and not str(requested).is_empty():
+			server_url = str(requested)
 
-## In a browser the page tells where its server is: `?server=wss://host`, otherwise the
-## page's own origin (a reverse proxy serving both), with ws:// or wss:// to match.
-func _web_server_url(fallback: String) -> String:
-	var requested: Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('server')")
-	if typeof(requested) == TYPE_STRING and not str(requested).is_empty():
-		return str(requested)
+## A web build with no saved address assumes a reverse proxy serving the page and the server.
+func _page_origin_url() -> String:
 	var host: Variant = JavaScriptBridge.eval("window.location.host")
 	var secure: Variant = JavaScriptBridge.eval("window.location.protocol === 'https:'")
-	if typeof(host) == TYPE_STRING and not str(host).is_empty():
-		return ("wss://" if secure == true else "ws://") + str(host)
-	return fallback
+	if typeof(host) != TYPE_STRING or str(host).is_empty():
+		return DEFAULT_URL
+	return ("wss://" if secure == true else "ws://") + str(host)
 
 func save_server_url(url: String) -> void:
 	server_url = url.strip_edges()
@@ -87,6 +87,7 @@ func connect_to_server(url: String = "") -> void:
 	_open()
 
 func _open() -> void:
+	_peer.close()
 	_peer = WebSocketPeer.new()
 	_was_open = false
 	var error := _peer.connect_to_url(server_url)
@@ -192,6 +193,12 @@ func members() -> Array:
 func is_logged_in() -> bool:
 	return not user.is_empty()
 
+## A server error code in the player's language, or the server's own text if untranslated.
+func error_text(code: String, message: String) -> String:
+	var key := "NET_ERR_" + code.to_upper()
+	var text := tr(key)
+	return message if text == key else text
+
 # ------------------------------------------------------------------ incoming
 func handle_text(text: String) -> void:
 	var json := JSON.new()
@@ -253,7 +260,16 @@ func handle_message(message: Dictionary) -> void:
 		"recommendation":
 			recommendation_received.emit(message)
 		"error":
-			server_error.emit(str(message.get("code", "")), str(message.get("message", "")))
+			var code := str(message.get("code", ""))
+			if code == "bad_token":
+				# The seat expired while we were away: this is a fresh, logged-out session.
+				user = {}
+				room = {}
+				my_seat = -1
+				last_game_state = {}
+				match_log.clear()
+				room_left.emit()
+			server_error.emit(code, str(message.get("message", "")))
 		"time_request":
 			# Berkeley: answer at once with the raw local clock; the server replies with our adjustment.
 			clock_offset = 0.0

@@ -9,7 +9,6 @@ signal online_match_started
 const ACCENT := Color(0.41, 0.89, 0.92)
 const GOOD := Color(0.4, 0.95, 0.55)
 const BAD := Color(1.0, 0.4, 0.45)
-const DEFAULT_COLORS: Array[int] = [0, 2, 1, 3]
 
 var _views: Dictionary = {}
 var _status: Label
@@ -304,7 +303,6 @@ func _guest_pressed() -> void:
 	if nickname.is_empty():
 		_set_status(tr("MULTI_NAME_REQUIRED"))
 		return
-	NetClient.user = {}
 	_guest_name = nickname
 	show_view("hub")
 	_refresh_hub()
@@ -319,7 +317,7 @@ func _disconnect_pressed() -> void:
 	_set_status("")
 
 func _create_pressed() -> void:
-	NetClient.send("create_room", {"name": _display_name(), "color": DEFAULT_COLORS[0], "max_players": _size_option.get_selected_id()})
+	NetClient.send("create_room", {"name": _display_name(), "color": 0, "max_players": _size_option.get_selected_id()})
 
 func _join_pressed(code: String) -> void:
 	code = code.strip_edges().to_upper()
@@ -367,9 +365,7 @@ func _on_connect_failed(url: String) -> void:
 	_set_status(tr("NET_CONNECT_FAILED") % url)
 
 func _on_server_error(code: String, message: String) -> void:
-	var key := "NET_ERR_" + code.to_upper()
-	var text := tr(key)
-	_set_status(message if text == key else text)
+	_set_status(NetClient.error_text(code, message))
 	if _view == "room":
 		_start_button.disabled = false
 
@@ -388,16 +384,13 @@ func _on_room_changed() -> void:
 	_set_status("")
 
 func _on_room_left() -> void:
-	if NetClient.is_connected_to_server and _view == "room":
-		show_view("hub")
-		_refresh_hub()
-	elif not NetClient.is_connected_to_server:
-		show_view("connect")
+	if _view == "room" or not NetClient.is_connected_to_server:
 		_connect_button.disabled = false
+		open()
 
 func _on_game_message(message: Dictionary) -> void:
 	var event: Variant = message.get("event")
-	if event is Dictionary and str(event.get("type")) == "started" and not _starting and is_visible_in_tree():
+	if event is Dictionary and str(event.get("type")) == "started" and not _starting:
 		_starting = true
 		online_match_started.emit()
 
@@ -420,7 +413,7 @@ func _on_stats(stats: Dictionary) -> void:
 	for match_row in stats.recent:
 		var result := tr("NET_WON") if match_row.won else (tr("NET_ABANDONED") if match_row.abandoned else tr("NET_LOST_MATCH"))
 		var when := Time.get_datetime_string_from_unix_time(int(match_row.finished_at), true)
-		var winner := str(match_row.get("winner", "")) if match_row.get("winner") != null else "-"
+		var winner := "-" if match_row.winner == null else str(match_row.winner)
 		_label(_recent_box, tr("NET_MATCH_ROW") % [when, int(match_row.players), result, int(match_row.finished_pawns), winner], 13)
 
 func _on_leaderboard(players: Array) -> void:

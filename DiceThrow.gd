@@ -223,13 +223,15 @@ func _physics_process(delta: float) -> void:
 		for die in dice: die.illuminate(_accent,amount)
 
 func _on_collision(strength: float, point: Vector3, index: int) -> void:
-	if not _simulating: return
+	if _simulating: _register_impact(index,strength,point)
+
+## Pulse and sound for an impact: the gain follows the contact impulse (live or recorded).
+func _register_impact(index: int, strength: float, point: Vector3) -> void:
 	collision_log.append({"die":index,"time":simulation_time,"strength":strength,"point":point,"audible":_sound_cooldown <= 0 and not _skip})
 	_pulse_ages[index] = 0.0
 	pulses[index].position = Vector3(point.x,.02,point.z)
 	if _sound_cooldown <= 0 and not _skip:
 		_sound_cooldown = .045
-		# The signal and gain come from the solver's contact impulse, not a timeline.
 		sound_cue.emit("dice_impact")
 		collision_cue.emit(clampf(strength/8,.2,1))
 
@@ -277,6 +279,9 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1) -> Array[int
 	while not _resolved and _quiet_time < .2:
 		await get_tree().process_frame
 	if not _resolved: _resolve()
+	return await _hold_result(fast)
+
+func _hold_result(fast: bool) -> Array[int]:
 	result_ready.emit(_values.duplicate())
 	var hold := 0.0
 	while hold < (.12 if fast else .6) and not _skip:
@@ -286,16 +291,19 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1) -> Array[int
 	playing = false
 	return _values.duplicate()
 
-## Replays a throw simulated by the server. The dice are driven by the recorded poses
-## (the same on every client); sounds and pulses fire at the recorded impacts.
-func play_recorded(recording: DicePlayback, accent: Color, fast: bool = false) -> Array[int]:
-	if playing or recording == null: return []
+## Replays a throw simulated by the server: the dice follow the recorded poses (the same on
+## every client) and the result is always the server's `values`.
+func play_recorded(recording: DicePlayback, values: Array[int], accent: Color, fast: bool = false) -> Array[int]:
+	if playing: return []
 	playing = true
 	_skip = false
 	was_skipped = false
 	_fast = fast
-	_recorded_values.assign(recording.final_values())
+	_recorded_values.assign(values)
 	_prepare(accent)
+	if recording == null: # Unreadable payload: show the server's result without the throw.
+		skip()
+		return await _hold_result(fast)
 	sound_cue.emit("dice_charge")
 	simulation_time = 0
 	_replaying = true
@@ -314,7 +322,7 @@ func play_recorded(recording: DicePlayback, accent: Color, fast: bool = false) -
 			dice[index].basis = pose.basis
 		while next_impact < recording.impacts.size() and recording.impacts[next_impact].time <= simulation_time:
 			var impact: Dictionary = recording.impacts[next_impact]
-			_replay_impact(int(impact.die),float(impact.strength))
+			_register_impact(int(impact.die),float(impact.strength),dice[int(impact.die)].position)
 			next_impact += 1
 	_replaying = false
 	if not _resolved:
@@ -329,24 +337,7 @@ func play_recorded(recording: DicePlayback, accent: Color, fast: bool = false) -
 				dice[index].position = Vector3(-1.15 if index == 0 else 1.15,.676,0)
 				dice[index].basis = Basis.from_euler(LANDING_ROTATIONS[_recorded_values[index]-1])
 			_values.assign(_recorded_values)
-	result_ready.emit(_values.duplicate())
-	var hold := 0.0
-	while hold < (.12 if fast else .6) and not _skip:
-		hold += get_process_delta_time()
-		await get_tree().process_frame
-	was_skipped = _skip
-	playing = false
-	return _values.duplicate()
-
-func _replay_impact(index: int, strength: float) -> void:
-	var point: Vector3 = dice[index].position
-	collision_log.append({"die":index,"time":simulation_time,"strength":strength,"point":point,"audible":_sound_cooldown <= 0 and not _skip})
-	_pulse_ages[index] = 0.0
-	pulses[index].position = Vector3(point.x,.02,point.z)
-	if _sound_cooldown <= 0 and not _skip:
-		_sound_cooldown = .045
-		sound_cue.emit("dice_impact")
-		collision_cue.emit(clampf(strength/8,.2,1))
+	return await _hold_result(fast)
 
 func skip() -> void:
 	if not playing or _skip: return
