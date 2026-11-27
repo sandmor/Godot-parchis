@@ -43,6 +43,7 @@ LUCK_RE = re.compile(r"\b(suerte|gl|good luck)\b", re.I)
 ROLL_RESULT_HOLD = 0.6  # pausa tras caer los dados, igual que el cliente
 START_LEAD = 1.0  # segundos entre `started` y el inicio sincronizado
 PLAY_LEAD = 0.3  # segundos entre `rolled` y el inicio sincronizado de la reproduccion
+MAX_AUTH_FAILURES = 5
 
 
 class Client(Protocol):
@@ -89,7 +90,7 @@ class SyncRound:
     members: dict[int, "Member"] = field(default_factory=dict)
     samples: dict[int, timesync.Sample] = field(default_factory=dict)
     handle: Optional[asyncio.TimerHandle] = None
-    then: Callable[[], None] = lambda: None  # que hacer al terminar (empezar la partida)
+    then: Callable[[], None] = lambda: None  # empezar la partida
 
 
 @dataclass(eq=False)
@@ -180,7 +181,7 @@ class RoomManager:
         try:
             if not isinstance(message, dict) or not isinstance(message.get("type"), str):
                 raise GameError("bad_request", "Mensaje invalido.")
-            # Godot's JSON parser yields floats for every number: accept 2.0 as 2.
+            # El parser JSON de Godot entrega todos los numeros como float: 2.0 vale como 2.
             message = {k: int(v) if isinstance(v, float) and v.is_integer() else v for k, v in message.items()}
             handler = getattr(self, f"_on_{message['type']}", None)
             if handler is None:
@@ -228,7 +229,7 @@ class RoomManager:
         member.send(strategy.recommend(room.rules, lang if lang in ("es", "en") else "es"))
 
     def _on_add_bot(self, member: Member, msg: dict) -> None:
-        room = self._require_room(member, "lobby")
+        room = self._require_open_lobby(member)
         if room.host_id != member.player_id:
             raise GameError("not_host", "Solo el anfitrion puede agregar bots.")
         if len(room.members) >= room.max_players:
@@ -245,7 +246,7 @@ class RoomManager:
         self._broadcast_room(room)
 
     def _on_remove_bot(self, member: Member, msg: dict) -> None:
-        room = self._require_room(member, "lobby")
+        room = self._require_open_lobby(member)
         if room.host_id != member.player_id:
             raise GameError("not_host", "Solo el anfitrion puede quitar bots.")
         bot = next((m for m in room.members if m.is_bot and m.player_id == msg.get("player_id")), None)
@@ -299,16 +300,12 @@ class RoomManager:
                     self._bot_say(room, seat, "captured")
         if room.rules.phase == "game_over":
             winner = room.seats[room.rules.winner]
-            for bot in bots:
-                if bot is winner:
-                    self._bot_say(room, bot, "win")
-                else:
-                    self._bot_say(room, bot, "lose", name=winner.name)
-                break  # un solo comentario de cierre
+            if winner.is_bot:
+                self._bot_say(room, winner, "win")
+            else:
+                self._bot_say(room, bots[0], "lose", name=winner.name)
 
     # ============================================================ cuentas y estadisticas
-    MAX_AUTH_FAILURES = 5
-
     def _require_db(self) -> Database:
         if self.db is None:
             raise GameError("no_database", "Este servidor no tiene base de datos de usuarios.")
@@ -326,7 +323,7 @@ class RoomManager:
             raise GameError("already_in_room", "No puedes cambiar de cuenta dentro de una sala.")
         if member.user_id is not None:
             raise GameError("already_logged_in", "Ya iniciaste sesion.")
-        if member.auth_failures >= self.MAX_AUTH_FAILURES:
+        if member.auth_failures >= MAX_AUTH_FAILURES:
             raise GameError("too_many_attempts", "Demasiados intentos; reconecta.")
         username, password = msg.get("username"), msg.get("password")
         if not isinstance(username, str) or not isinstance(password, str):
@@ -346,26 +343,31 @@ class RoomManager:
             if isinstance(exc, AuthError):
                 member.auth_failures += 1
                 member.send({"type": "error", "code": exc.code, "message": exc.message})
-                if member.auth_failures >= self.MAX_AUTH_FAILURES and member.client is not None:
+                if member.auth_failures >= MAX_AUTH_FAILURES and member.client is not None:
                     member.client.close()
-            else:  # pragma: no cover - defensivo
+            else:  # p. ej. la base de datos no responde
                 log.error("Error de autenticacion", exc_info=exc)
                 member.send({"type": "error", "code": "server_error", "message": "Error interno."})
 
         self._offload(lambda: action(username, password), done, failed)
 
-    def _query(self, member: Member, reply: str, work: Callable[[Database], Any]) -> None:
+    def _query(self, member: Member, reply: str, work: Callable[[Database], Optional[dict]]) -> None:
+        """Consulta en un hilo; `work` devuelve None si el usuario no existe."""
         db = self._require_db()
-        self._offload(
-            lambda: work(db),
-            lambda result: member.send({"type": reply, **result}),
-            lambda exc: member.send({"type": "error", "code": "server_error", "message": "Error interno."}),
-        )
+
+        def done(result: Optional[dict]) -> None:
+            if result is None:
+                member.send({"type": "error", "code": "unknown_user", "message": "No existe ese usuario."})
+            else:
+                member.send({"type": reply, **result})
+
+        self._offload(lambda: work(db), done,
+                      lambda exc: member.send({"type": "error", "code": "server_error", "message": "Error interno."}))
 
     def _target_user(self, member: Member, msg: dict) -> str:
         name = msg.get("username", member.username)
         if not isinstance(name, str) or not name:
-            raise GameError("not_logged_in", "Inicia sesion o indica un usuario.")
+            raise GameError("auth_required", "Inicia sesion o indica un usuario.")
         return name
 
     def _on_stats(self, member: Member, msg: dict) -> None:
@@ -375,13 +377,11 @@ class RoomManager:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 50:
             raise GameError("bad_request", "limit debe estar entre 1 y 50.")
 
-        def work(db: Database) -> dict:
+        def work(db: Database) -> Optional[dict]:
             stats = db.user_stats(name, limit)
-            if stats is None:
-                return {"error": "unknown_user"}
-            return {"stats": stats}
+            return None if stats is None else {"stats": stats}
 
-        self._query_or_error(member, "stats", work)
+        self._query(member, "stats", work)
 
     def _on_leaderboard(self, member: Member, msg: dict) -> None:
         """Los jugadores que mas partidas han ganado."""
@@ -397,23 +397,11 @@ class RoomManager:
         if opponents is not None and (not isinstance(opponents, int) or isinstance(opponents, bool) or not 1 <= opponents <= 3):
             raise GameError("bad_request", "opponents debe estar entre 1 y 3.")
 
-        def work(db: Database) -> dict:
+        def work(db: Database) -> Optional[dict]:
             result = db.win_probability(name, opponents)
-            return {"error": "unknown_user"} if result is None else {"estimate": result}
+            return None if result is None else {"estimate": result}
 
-        self._query_or_error(member, "win_probability", work)
-
-    def _query_or_error(self, member: Member, reply: str, work: Callable[[Database], dict]) -> None:
-        db = self._require_db()
-
-        def done(result: dict) -> None:
-            if result.get("error") == "unknown_user":
-                member.send({"type": "error", "code": "unknown_user", "message": "No existe ese usuario."})
-            else:
-                member.send({"type": reply, **result})
-
-        self._offload(lambda: work(db), done,
-                      lambda exc: member.send({"type": "error", "code": "server_error", "message": "Error interno."}))
+        self._query(member, "win_probability", work)
 
     def _on_list_rooms(self, member: Member, msg: dict) -> None:
         rooms = [
@@ -447,7 +435,7 @@ class RoomManager:
         room = self.rooms.get(str(msg.get("code", "")).strip().upper())
         if room is None:
             raise GameError("room_not_found", "No existe una sala con ese codigo.")
-        if room.status != "lobby":
+        if room.status != "lobby" or room.sync is not None:
             raise GameError("game_in_progress", "La partida ya empezo.")
         if len(room.members) >= room.max_players:
             raise GameError("room_full", "La sala esta llena.")
@@ -464,7 +452,7 @@ class RoomManager:
         self._broadcast_room(room)
 
     def _on_set_color(self, member: Member, msg: dict) -> None:
-        room = self._require_room(member, "lobby")
+        room = self._require_open_lobby(member)
         color = self._clean_color(msg.get("color"))
         if any(m.color == color for m in room.members if m is not member):
             raise GameError("color_taken", "Ese color ya esta ocupado.")
@@ -484,9 +472,6 @@ class RoomManager:
             raise GameError("not_enough_players", "Hacen falta al menos 2 jugadores.")
         if room.sync is not None:
             raise GameError("wrong_phase", "Sincronizando relojes.")
-        rules = ParquesRules()
-        if not rules.configure([{"name": m.name, "color": m.color} for m in room.members]):
-            raise GameError("bad_setup", "Configuracion invalida (nombres o colores).")
         humans = [m for m in room.members if not m.is_bot and m.connected]
         if self.sync_timeout > 0 and humans:
             self._begin_sync(room, humans, lambda: self._start_game(room))
@@ -495,7 +480,12 @@ class RoomManager:
 
     def _start_game(self, room: Room) -> None:
         rules = ParquesRules()
-        rules.configure([{"name": m.name, "color": m.color} for m in room.members])
+        # Alguien pudo salir durante la ronda de Berkeley: se vuelve a comprobar.
+        if not rules.configure([{"name": m.name, "color": m.color} for m in room.members]):
+            host = self._member(room, room.host_id)
+            host.send({"type": "error", "code": "not_enough_players", "message": "Hacen falta al menos 2 jugadores."})
+            self._broadcast_room(room)
+            return
         room.rules = rules
         room.seats = list(room.members)
         room.status = "playing"
@@ -522,7 +512,7 @@ class RoomManager:
             rnd.members[id(m)] = m
             m.send({"type": "time_request", "round": rnd.id})
         loop = asyncio.get_running_loop()
-        rnd.handle = loop.call_later(self.sync_timeout, self._finish_sync, room, rnd, then)
+        rnd.handle = loop.call_later(self.sync_timeout, self._finish_sync, room, rnd)
 
     def _on_time_response(self, member: Member, msg: dict) -> None:
         room = member.room
@@ -536,9 +526,9 @@ class RoomManager:
             return
         rnd.samples[id(member)] = timesync.Sample(rnd.sent[id(member)], self.room_time(room), float(t))
         if len(rnd.samples) == len(rnd.members):
-            self._finish_sync(room, rnd, rnd.then)
+            self._finish_sync(room, rnd)
 
-    def _finish_sync(self, room: Room, rnd: SyncRound, then: Callable[[], None]) -> None:
+    def _finish_sync(self, room: Room, rnd: SyncRound) -> None:
         if room.sync is not rnd:
             return
         room.sync = None
@@ -560,7 +550,7 @@ class RoomManager:
                 })
             log.info("Sala %s: Berkeley con %d relojes, ajuste del maestro %+.4fs, descartados %d",
                      room.code, len(rnd.samples), result.master_adjust, len(result.discarded))
-        then()
+        rnd.then()
 
     def _on_roll(self, member: Member, msg: dict) -> None:
         room, seat = self._require_turn(member)
@@ -653,25 +643,12 @@ class RoomManager:
     def _finish_roll(self, room: Room, seat: int, throw: Throw, auto: bool) -> None:
         room.rolling = False
         if room.status != "playing" or room.code not in self.rooms:
-            return
-        try:
-            self._do_roll(room, seat, throw.values[0], throw.values[1], auto=auto, throw=throw)
-        except GameError:  # pragma: no cover - defensivo
-            log.exception("Tirada descartada en %s", room.code)
-            self._schedule_autoplay(room)
-
-    def _do_roll(
-        self, room: Room, seat: int, a: int, b: int, auto: bool = False, throw: Optional[Throw] = None
-    ) -> None:
-        if not room.rules.roll(a, b):
-            raise GameError("wrong_phase", "Tirada rechazada.")
-        event: dict[str, Any] = {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto,
-                                 "play_at": round(self.room_time(room) + PLAY_LEAD, 3)}
-        hold = 0.0
-        if throw is not None:
-            event["throw"] = throw.to_payload()
-            if throw.duration > 0:  # sin reproduccion no hay que esperar a nadie
-                hold = (throw.duration + ROLL_RESULT_HOLD) * self.hold_factor
+            return  # la sala se cerro mientras rodaban los dados
+        a, b = throw.values
+        room.rules.roll(a, b)  # `rolling` impide cualquier otra accion: la fase sigue siendo valida
+        event = {"type": "rolled", "seat": seat, "dice": [a, b], "auto": auto,
+                 "play_at": round(self.room_time(room) + PLAY_LEAD, 3), "throw": throw.to_payload()}
+        hold = (throw.duration + ROLL_RESULT_HOLD) * self.hold_factor if throw.duration > 0 else 0.0
         self._after_action(room, event, hold=hold)
 
     def _do_move(self, room: Room, seat: int, pawn: int, mask: int, auto: bool = False) -> None:
@@ -728,7 +705,7 @@ class RoomManager:
                 "user_id": m.user_id,
                 "name": m.name,
                 "color": m.color,
-                "is_bot": getattr(m, "is_bot", False),
+                "is_bot": m.is_bot,
                 "finished_pawns": rules.finished_count(seat),
                 "won": seat == rules.winner,
                 "abandoned": m.abandoned,
@@ -767,16 +744,13 @@ class RoomManager:
         seat = rules.current_player
         if not self._server_plays(room.seats[seat]):
             return
-        try:
-            if rules.phase in ("opening", "await_roll"):
-                self._start_roll(room, seat, auto=True)
-            elif rules.phase == "move":
-                choice = strategy.choose_move(rules)
-                self._do_move(room, seat, choice.pawn, choice.mask, auto=True)
-            elif rules.phase == "bonus":
-                self._do_bonus(room, seat, strategy.choose_bonus_pawn(rules), auto=True)
-        except GameError:  # pragma: no cover - defensivo
-            log.exception("Fallo el autoplay en %s", room.code)
+        if rules.phase in ("opening", "await_roll"):
+            self._start_roll(room, seat, auto=True)
+        elif rules.phase == "move":
+            choice = strategy.choose_move(rules)
+            self._do_move(room, seat, choice.pawn, choice.mask, auto=True)
+        elif rules.phase == "bonus":
+            self._do_bonus(room, seat, strategy.choose_bonus_pawn(rules), auto=True)
 
     # ============================================================ salida de miembros
     def _remove_member(self, member: Member) -> None:
@@ -793,6 +767,9 @@ class RoomManager:
             room.members.remove(member)
             member.room = None
             member.name, member.color = "", -1
+            if room.sync is not None:  # ya no se espera su reloj
+                room.sync.members.pop(id(member), None)
+                room.sync.samples.pop(id(member), None)
         else:
             # En partida el asiento se conserva y el servidor juega por el.
             member.abandoned = True
@@ -804,6 +781,9 @@ class RoomManager:
         if room.host_id == member.player_id:
             room.host_id = room.alive_members()[0].player_id
         self._broadcast_room(room)
+        rnd = room.sync
+        if rnd is not None and len(rnd.samples) == len(rnd.members):
+            self._finish_sync(room, rnd)
         self._schedule_autoplay(room)
 
     def _close_room(self, room: Room) -> None:
@@ -889,6 +869,13 @@ class RoomManager:
             raise GameError("not_in_room", "No estas en una sala.")
         if status and room.status != status:
             raise GameError("wrong_phase", "Accion no valida en este estado de la sala.")
+        return room
+
+    def _require_open_lobby(self, member: Member) -> Room:
+        """El lobby no cambia mientras se sincronizan los relojes para empezar."""
+        room = self._require_room(member, "lobby")
+        if room.sync is not None:
+            raise GameError("wrong_phase", "La partida esta empezando.")
         return room
 
     def _require_turn(self, member: Member) -> tuple[Room, int]:

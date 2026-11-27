@@ -78,10 +78,10 @@ class Database:
 
     # ------------------------------------------------------------ cuentas
     def register(self, username: str, password: str) -> dict:
-        username = (username or "").strip()
+        username = username.strip()
         if not USERNAME_RE.match(username):
             raise AuthError("bad_username", "Usuario de 3 a 20 caracteres: letras, numeros, _ o -.")
-        if not isinstance(password, str) or not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
             raise AuthError("bad_password", f"La contrasena debe tener al menos {MIN_PASSWORD} caracteres.")
         salt = secrets.token_bytes(16)
         digest = _hash(password, salt)  # fuera del candado: es la parte lenta
@@ -99,12 +99,12 @@ class Database:
     def login(self, username: str, password: str) -> dict:
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, username, salt, hash FROM users WHERE username = ?", ((username or "").strip(),)
+                "SELECT id, username, salt, hash FROM users WHERE username = ?", (username.strip(),)
             ).fetchone()
         if row is None:
-            _hash(password if isinstance(password, str) else "", b"\0" * 16)  # tiempo constante aprox.
+            _hash(password, b"\0" * 16)  # mismo coste: no revela si el usuario existe
             raise AuthError("bad_credentials", "Usuario o contrasena incorrectos.")
-        if not isinstance(password, str) or not hmac.compare_digest(_hash(password, row["salt"]), row["hash"]):
+        if not hmac.compare_digest(_hash(password, row["salt"]), row["hash"]):
             raise AuthError("bad_credentials", "Usuario o contrasena incorrectos.")
         return {"user_id": row["id"], "username": row["username"]}
 
@@ -196,7 +196,7 @@ class Database:
 
         Estimador bayesiano (Beta): se parte de la probabilidad de azar de una
         mesa de N jugadores, 1/N, con el peso de `PRIOR` partidas, y se actualiza
-        con el historial real del jugador (partidas terminadas, sin abandonos):
+        con el historial real del jugador (un abandono cuenta como derrota):
 
             p = (victorias + PRIOR / N) / (partidas + PRIOR)
 
@@ -211,7 +211,7 @@ class Database:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS games, COALESCE(SUM(mp.won),0) AS wins, AVG(m.players) AS avg_players"
                 " FROM match_players mp JOIN matches m ON m.id = mp.match_id"
-                " WHERE mp.user_id = ? AND mp.abandoned = 0",
+                " WHERE mp.user_id = ?",
                 (user["id"],),
             ).fetchone()
         games, wins = row["games"], row["wins"]

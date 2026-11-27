@@ -185,7 +185,7 @@ def test_lobby_leave_transfers_host_and_closes_empty(manager):
 
 
 def test_roll_event_carries_physical_playback():
-    from parques_server.dice_sim import unpack_frame, FRAME_STRUCT
+    from parques_server.dice_sim import FRAME_STRUCT
 
     mgr = RoomManager(autoplay_delay=0.0, rng=__import__("random").Random(11))  # simulador real
     code, players = setup_room(mgr, 2)

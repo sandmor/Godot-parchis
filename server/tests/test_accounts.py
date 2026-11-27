@@ -84,7 +84,6 @@ def test_guests_allowed_when_not_required(db):
 
 def play_to_the_end(mgr, code, players):
     room = mgr.rooms[code]
-    clients = {id(m): c for c, m in players}
     for _ in range(20000):
         if room.rules.phase == "game_over":
             return
@@ -183,3 +182,13 @@ async def test_accounts_work_through_the_thread_pool(db):
         assert c.last("auth_ok") is None  # aun se esta calculando el hash en otro hilo
         await mgr.settle()
         assert c.last("auth_ok")["user"]["username"] == "Hilo"
+
+
+def test_abandoning_counts_as_a_loss_for_the_estimate(db):
+    a = db.register("Ana", "secret1")["user_id"]
+    db.record_match("X", 0, [
+        {"seat": 0, "user_id": a, "name": "Ana", "color": 0, "finished_pawns": 0, "won": False, "abandoned": True},
+        {"seat": 1, "user_id": None, "name": "Bot", "color": 1, "is_bot": True, "finished_pawns": 4, "won": True},
+    ])
+    estimate = db.win_probability("Ana")
+    assert estimate["games"] == 1 and estimate["probability"] < 0.5  # no se protege la tasa abandonando

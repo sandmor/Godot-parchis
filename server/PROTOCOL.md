@@ -53,7 +53,7 @@ Errores: `bad_username`, `bad_password`, `username_taken`, `bad_credentials`,
 ```
 `probability = (victorias + 4/N) / (partidas + 4)`, con `N = opponents + 1` (o la mesa
 media del jugador): un estimador bayesiano que parte del azar puro (1/N) y converge a
-la tasa real. Solo cuentan partidas no abandonadas. Las partidas se guardan al
+la tasa real. Un abandono cuenta como derrota. Las partidas se guardan al
 terminar (SQLite, `--db`); los invitados y bots no entran en las estadisticas.
 
 ## Salas (lobby)
@@ -99,6 +99,8 @@ Hora de sala: `game_state.t` (hora al enviar), `started.start_at` (momento de em
 1 s despues) y `rolled.play_at` (momento de iniciar la reproduccion, 0.3 s despues).
 Asi todos los clientes arrancan las animaciones de dados a la vez. Cada sala tiene
 su propia linea de tiempo. Las respuestas tardias o de otra ronda se ignoran.
+Durante la ronda el lobby queda cerrado (no se puede unir nadie ni cambiar colores o bots);
+si alguien sale y quedan menos de 2 jugadores, el anfitrion recibe `not_enough_players`.
 
 ## Partida
 

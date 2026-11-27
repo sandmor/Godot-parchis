@@ -12,7 +12,7 @@ python3 -m parques_server --port 8765        # ws://localhost:8765
 python3 -m parques_server --help
 
 pip install -r requirements-dev.txt
-python3 -m pytest                            # ~60 pruebas (la de sesgo de dados tarda ~20 s)
+python3 -m pytest                            # la prueba de sesgo de los dados tarda ~20 s
 ```
 
 | Opcion | Para que |

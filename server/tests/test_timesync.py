@@ -3,7 +3,6 @@ import random
 
 import pytest
 
-from parques_server import timesync
 from parques_server.rooms import RoomManager
 from parques_server.timesync import Sample, berkeley
 from tests.conftest import new_player, quick_throw
@@ -79,9 +78,11 @@ async def test_game_starts_only_after_all_clients_answer():
     assert room.status == "playing"
     adj_a, adj_b = hc.last("time_adjust")["adjust"], jc.last("time_adjust")["adjust"]
     assert adj_a < 0 < adj_b  # el adelantado retrocede, el atrasado avanza
-    # Tras el ajuste, el reloj del cliente y la hora de la sala coinciden (a la hora de recepcion).
-    sample_a = room.sync  # ya cerrada
-    assert sample_a is None
+    # Desfases estimados: A = 1002.1 + 0.05 - 1000.1 = 2.05; B = 999.2 + 0.1 - 1000.2 = -0.9.
+    # Cada reloj ajustado queda en la hora de la sala: desfase + ajuste = ajuste del maestro.
+    assert 2.05 + adj_a == pytest.approx(room.clock_offset, abs=1e-6)
+    assert -0.9 + adj_b == pytest.approx(room.clock_offset, abs=1e-6)
+    assert room.clock_offset == pytest.approx((2.05 - 0.9) / 3)
     started = hc.last("game_state")
     assert started["event"]["type"] == "started"
     assert started["event"]["start_at"] == pytest.approx(started["t"] + 1.0, abs=1e-3)
@@ -129,8 +130,24 @@ async def test_rooms_have_independent_timelines():
     send(mgr, joiner, type="time_response", round=rid, t=1000.0 + 10)
     room = mgr.rooms[code]
     assert room.clock_offset == pytest.approx(10 * 2 / 3)
-    other = RoomManager.room_time  # otra sala no se ve afectada
     c3, m3 = new_player(mgr)
     send(mgr, m3, type="create_room", name="C", color=2)
     other_room = mgr.rooms[c3.last("room_state")["room"]["code"]]
     assert other_room.clock_offset == 0.0
+
+
+async def test_lobby_is_locked_while_clocks_sync_and_a_leaver_cancels_the_start():
+    mgr, clock, code, (hc, host), (jc, joiner) = make(sync_timeout=5)
+    send(mgr, host, type="start_game")
+    rid = hc.last("time_request")["round"]
+    late_c, late = new_player(mgr)
+    send(mgr, late, type="join_room", code=code, name="Tarde", color=3)
+    assert late_c.last("error")["code"] == "game_in_progress"
+    for kind in ("add_bot", "set_color"):
+        send(mgr, host, type=kind, color=3)
+        assert hc.last("error")["code"] == "wrong_phase"
+    send(mgr, joiner, type="leave_room")  # se va antes de contestar
+    send(mgr, host, type="time_response", round=rid, t=clock.t)
+    room = mgr.rooms[code]
+    assert room.status == "lobby" and room.rules is None
+    assert hc.last("error")["code"] == "not_enough_players"

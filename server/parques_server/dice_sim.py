@@ -122,9 +122,6 @@ class Die:
             for cx, cy, cz in _CORNERS
         ]
 
-    def corner_offsets(self):
-        return self.offsets
-
     def top_face(self) -> int:
         best, best_up = 1, -2.0
         for face, (axis, sign) in FACE_AXES.items():
@@ -176,7 +173,7 @@ def _apply_impulse(die: Die, point, n, other: Die | None, e: float, mu: float, e
         )
     vn = va[0] * n[0] + va[1] * n[1] + va[2] * n[2]
     if vn >= 0:
-        return 0.0
+        return
     bounce = e if -vn > BOUNCE_THRESHOLD else 0.0
 
     def effective(r):
@@ -212,7 +209,6 @@ def _apply_impulse(die: Die, point, n, other: Die | None, e: float, mu: float, e
             if d is not None and d.cooldown <= 0:
                 d.cooldown = 0.09
                 events.append([round(time, 3), i, round(jn, 2)])
-    return jn
 
 
 def _impulse(die: Die, r, direction, magnitude, sign) -> None:
@@ -236,7 +232,7 @@ _WALLS = (
 
 
 def _collide_surfaces(die: Die, index: int, events, time: float) -> None:
-    for off in die.corner_offsets():
+    for off in die.offsets:
         center = (die.p[0] + off[0], die.p[1] + off[1], die.p[2] + off[2])
         for axis, sign, limit in _WALLS:
             gap = (center[axis] - limit) * sign - CORNER_RADIUS
@@ -375,7 +371,7 @@ def simulate_throw(rng: random.Random | None = None) -> Throw:
     while time < MAX_TIME:
         if step % SAMPLE_EVERY == 0:
             frames += _pack_die(dice[0]) + _pack_die(dice[1])
-        for index, die in enumerate(dice):
+        for die in dice:
             _integrate(die, time)
         for _ in range(ITERATIONS):
             for index, die in enumerate(dice):
