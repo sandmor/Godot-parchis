@@ -286,4 +286,5 @@ class ParquesRules:
             "notice": self.notice,
             "captured": [dict(c) for c in self.captured],
             "legal_moves": self.legal_moves(),
+            "opening_scores": {str(k): v for k, v in self._opening_scores.items()},
         }
