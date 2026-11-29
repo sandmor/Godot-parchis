@@ -353,3 +353,20 @@ NET_ERR_NOT_YOUR_TURN,It is not your turn.,No es tu turno.
 NET_ERR_UNKNOWN_USER,No such user.,No existe ese usuario.
 NET_ERR_NO_DATABASE,This server has no accounts database.,Este servidor no tiene base de datos de usuarios.
 NET_ERR_ALREADY_IN_ROOM,You are already in a room.,Ya estás en una sala.
+NET_ALLOW_GUESTS,Allow guest accounts,Permitir cuentas de invitado
+NET_GUEST_TAG,GUEST,INVITADO
+NET_AUTO_TAG,AUTO,AUTO
+NET_ACCOUNTS_ONLY,Accounts only,Solo cuentas
+NET_KICK,Kick,Expulsar
+NET_PRESET_LAN,Local LAN,LAN local
+NET_PRESET_CLOUD,Cloud (WSS),Nube (WSS)
+NET_ROOM_RECLAIM,%s · IN PROGRESS · Rejoin seat: %s [Rejoin],%s · EN CURSO · Retomar asiento: %s [Retomar]
+NET_ROOM_ENTRY_AUTH,%s · host %s · %d/%d players [Accounts only],%s · anfitrión %s · %d/%d jugadores [Solo cuentas]
+NET_APPLY_RECOMMEND,Apply recommended move,Aplicar jugada recomendada
+NET_TURN_TIME_MINE,Your turn time: %ds,Tu tiempo restante: %ds
+NET_TURN_TIME_OTHER,Turn timer: %ds,Tiempo del turno: %ds
+NET_RECLAIM_TURN,Reclaim control / Sync,Retomar control / Sincronizar
+NET_ERR_KICKED,The host removed you from the room.,El anfitrión te retiró de la sala.
+NET_ERR_ROOM_CLOSED,Room closed due to inactivity.,Sala cerrada por inactividad.
+NET_ERR_SERVER_FULL,The server reached its active room limit.,El servidor alcanzó el límite de salas activas.
+NET_ERR_RATE_LIMITED,Too many messages per second.,Demasiados mensajes por segundo.

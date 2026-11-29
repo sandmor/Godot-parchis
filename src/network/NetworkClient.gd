@@ -34,6 +34,10 @@ var accounts_enabled := true
 var room: Dictionary = {}
 var my_seat := -1
 var last_game_state: Dictionary = {}
+var last_room_code := ""
+var last_guest_name := ""
+var turn_deadline := -1.0
+var turn_timeout := 60.0
 ## Game messages received since the match started, until the match scene takes over
 ## (the scene needs a moment to load and must not miss a bot's first move).
 var match_log: Array[Dictionary] = []
@@ -57,6 +61,8 @@ func _ready() -> void:
 	var config := ConfigFile.new()
 	if config.load(CONFIG_PATH) == OK:
 		server_url = str(config.get_value("server", "url", DEFAULT_URL))
+		last_room_code = str(config.get_value("profile", "last_room_code", "")).strip_edges().to_upper()
+		last_guest_name = str(config.get_value("profile", "guest_name", "")).strip_edges()
 	elif OS.has_feature("web"):
 		server_url = _page_origin_url()
 	if OS.has_feature("web"):
@@ -72,11 +78,22 @@ func _page_origin_url() -> String:
 		return DEFAULT_URL
 	return ("wss://" if secure == true else "ws://") + str(host)
 
-func save_server_url(url: String) -> void:
-	server_url = url.strip_edges()
+func _save_config() -> void:
 	var config := ConfigFile.new()
 	config.set_value("server", "url", server_url)
+	config.set_value("profile", "last_room_code", last_room_code)
+	config.set_value("profile", "guest_name", last_guest_name)
 	config.save(CONFIG_PATH)
+
+func save_server_url(url: String) -> void:
+	server_url = url.strip_edges()
+	_save_config()
+
+func save_guest_name(nickname: String) -> void:
+	var clean := nickname.strip_edges().left(20)
+	if not clean.is_empty():
+		last_guest_name = clean
+		_save_config()
 
 # ------------------------------------------------------------------ connection
 func connect_to_server(url: String = "") -> void:
@@ -178,6 +195,20 @@ func send(type: String, fields: Dictionary = {}) -> void:
 func now() -> float:
 	return Time.get_unix_time_from_system() + clock_offset
 
+func turn_remaining() -> float:
+	if turn_deadline <= 0.0:
+		return -1.0
+	return maxf(0.0, turn_deadline - now())
+
+func request_sync() -> void:
+	send("sync")
+
+func reclaim_seat(code: String, guest_name: String = "") -> void:
+	var fallback_name: String = str(user.get("username", guest_name if not guest_name.is_empty() else last_guest_name))
+	if fallback_name.is_empty():
+		fallback_name = "Jugador 1"
+	send("reclaim", {"code": code.strip_edges().to_upper(), "name": fallback_name})
+
 ## Waits until the room's synchronized clock reaches `timestamp` (all clients start together).
 func wait_until(timestamp: float, max_wait: float = 1.5) -> void:
 	var remaining := clampf(timestamp - now(), 0.0, max_wait)
@@ -230,19 +261,28 @@ func handle_message(message: Dictionary) -> void:
 			auth_changed.emit()
 		"room_state":
 			room = message.room
+			var r_code: String = str(room.get("code", "")).strip_edges().to_upper()
+			if not r_code.is_empty():
+				last_room_code = r_code
+				_save_config()
 			var seat: Variant = message.you.get("seat")
 			my_seat = int(seat) if seat != null else -1
 			room_changed.emit()
 		"left_room":
+			_resume_token = ""
 			room = {}
 			my_seat = -1
 			last_game_state = {}
+			turn_deadline = -1.0
 			match_log.clear()
 			room_left.emit()
 		"game_state":
 			last_game_state = message
+			var td: Variant = message.get("turn_deadline")
+			turn_deadline = float(td) if td != null else -1.0
+			turn_timeout = float(message.get("turn_timeout", 60.0))
 			var event: Variant = message.get("event")
-			if event is Dictionary and str(event.get("type")) == "started":
+			if event is Dictionary and str(event.get("type")) in ["started", "rejoined"]:
 				match_log.clear()
 			elif not in_online_match:
 				match_log.append(message)

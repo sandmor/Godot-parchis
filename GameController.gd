@@ -3,6 +3,7 @@ extends Node3D
 const Lore := preload("res://Factions.gd")
 const Briefing := preload("res://src/UI/overlays/FactionBriefing.gd")
 const Overlay := preload("res://src/UI/components/MoveOverlay.gd")
+const LocalAdvisor := preload("res://src/advisor/MoveAdvisor.gd")
 const SIDEBAR_WIDTH := 288.0
 const Rules := preload("res://ParquesRules.gd")
 const DiceScene := preload("res://DiceThrow.tscn")
@@ -100,8 +101,15 @@ var _last_game_phase := "lobby"
 var online := false
 var _net_queue: Array[Dictionary] = []
 var _net_draining := false
+var _animating_pawn_action := false
+var _has_sync_error := false
+var _recommended_best: Dictionary = {}
 var _recommend_button: Button
+var _apply_rec_button: Button
 var _recommend_label: Label
+var _turn_timer_label: Label
+var _turn_timer_bar: ProgressBar
+var _unlock_button: Button
 var _clock_label: Label
 var _net_banner: Label
 var _chat: ChatPanel
@@ -145,6 +153,8 @@ func _process(delta: float) -> void:
 	_clock += delta
 	if is_instance_valid(command_dock) and is_instance_valid(setup_overlay) and is_instance_valid(dice_overlay):
 		command_dock.visible = not setup_overlay.visible and not dice_overlay.visible and not _briefing_open() and not _options_menu_open() and game.phase != "game_over"
+	if online:
+		_update_online_turn_timer()
 	if is_instance_valid(faction_card):
 		_refresh_guidance()
 		faction_portrait.speaking = faction_card.is_visible_in_tree() and comms_reveal.revealing
@@ -507,6 +517,18 @@ func _on_game_changed() -> void:
 		if game.phase != "opening": audio.play("turn")
 	if _selected >= 0 and game.pawns[game.current_player][_selected] == Rules.FINISHED:
 		_selected = -1
+	if online and game.phase == "move" and _selected < 0 and _is_my_turn():
+		var movable_now := _movable_pawns()
+		if movable_now.size() == 1:
+			_selected = movable_now[0]
+		elif not movable_now.is_empty():
+			var all_release := true
+			for mv in game.legal_moves():
+				if str(mv.get("kind", "")) != "release":
+					all_release = false
+					break
+			if all_release:
+				_selected = movable_now[0]
 	_refresh()
 	if game.phase == "bonus": _react("bonus", int(game.players[game.current_player].color))
 	if opening_finished and _host_faction < 0:
@@ -526,7 +548,8 @@ func _refresh() -> void:
 	if game.phase == "lobby":
 		return
 	_refresh_match_text()
-	_sync_pawns()
+	if not _animating_pawn_action:
+		_sync_pawns()
 	_rebuild_choices()
 	_rebuild_highlights()
 	if game.phase == "game_over" and not _victory_shown:
@@ -905,6 +928,7 @@ func _animate_move(move: Dictionary) -> void:
 	audio.play("launch" if move.kind == "release" else "travel", team)
 	effects.follow(node, color)
 	effects.burst(node.position, color)
+	_animating_pawn_action = true
 	if move.kind == "release":
 		await node.move_release_to(_position_for_progress(player, move.pawn, 0))
 	else:
@@ -913,6 +937,7 @@ func _animate_move(move: Dictionary) -> void:
 		for progress in range(start + 1, int(move.target) + 1):
 			waypoints.append(_position_for_progress(player, move.pawn, progress))
 		await node.move_steps_to(waypoints, _position_for_progress(player, move.pawn, move.target))
+	_animating_pawn_action = false
 	audio.play("finish" if int(move.target) == Rules.FINISHED else "land")
 	effects.stop(node)
 	effects.burst(node.position, color)
@@ -961,7 +986,9 @@ func _animate_bonus(pawn: int) -> void:
 	var team := int(game.players[game.current_player].color)
 	var node: Piece = board.pawn_nodes[team][pawn]
 	audio.play("launch", team)
+	_animating_pawn_action = true
 	await node.move_bonus_to(Vector3(0, 0.6, 0))
+	_animating_pawn_action = false
 	effects.burst(Vector3(0, .5, 0), board.player_colors[team])
 	audio.play("finish")
 	guide.complete("bonus")
@@ -1283,9 +1310,20 @@ func _is_my_turn() -> bool:
 
 func _seat_name(index: int, entry: Dictionary) -> String:
 	if online:
+		var suffix_tags: Array[String] = []
+		if index == NetClient.my_seat:
+			suffix_tags.append(tr("NET_YOU"))
 		for member in NetClient.members():
-			if member.get("seat") != null and int(member.seat) == index and bool(member.get("bot", false)):
-				return "%s (%s)" % [entry.name, tr("NET_BOT")]
+			if member.get("seat") != null and int(member.seat) == index:
+				if bool(member.get("bot", false)):
+					suffix_tags.append(tr("NET_BOT"))
+				elif bool(member.get("abandoned", false)):
+					suffix_tags.append(tr("NET_AUTO_TAG"))
+				elif not bool(member.get("connected", true)):
+					suffix_tags.append(tr("NET_OFFLINE"))
+				break
+		if not suffix_tags.is_empty():
+			return "%s (%s)" % [entry.name, " · ".join(suffix_tags)]
 	return str(entry.name)
 
 func _start_online_match() -> void:
@@ -1304,12 +1342,15 @@ func _start_online_match() -> void:
 	lobby_button.tooltip_text = tr("NET_LEAVE_MATCH_TIP")
 	_build_online_panel()
 	NetClient.game_message.connect(_on_net_message)
+	NetClient.room_changed.connect(_on_net_room_changed)
 	NetClient.server_error.connect(_on_net_error)
 	NetClient.connection_changed.connect(_on_net_connection)
 	NetClient.room_left.connect(_back_to_menus)
 	NetClient.recommendation_received.connect(_on_recommendation)
 	NetClient.clock_synced.connect(_on_clock_synced)
 	_on_clock_synced(0.0, NetClient.last_rtt)
+	if not game.matches_snapshot(snapshot.state):
+		game.load_snapshot(snapshot.state)
 	# Anything the server did while this scene was loading, in order.
 	_net_queue.append_array(NetClient.match_log)
 	NetClient.match_log.clear()
@@ -1322,10 +1363,22 @@ func _build_online_panel() -> void:
 	box.add_theme_constant_override("separation", 8)
 	content.add_child(box)
 	content.move_child(box, actions.get_index() + 1)
+	_turn_timer_label = _label(box, "", 12, Color("dcebf4"))
+	_turn_timer_bar = ProgressBar.new()
+	_turn_timer_bar.show_percentage = false
+	_turn_timer_bar.custom_minimum_size = Vector2(0, 6)
+	_turn_timer_bar.min_value = 0.0
+	_turn_timer_bar.max_value = 60.0
+	_turn_timer_bar.value = 60.0
+	box.add_child(_turn_timer_bar)
+	_unlock_button = _button(box, tr("NET_RECLAIM_TURN"), _unlock_pressed)
+	_unlock_button.visible = false
 	_recommend_button = _button(box, tr("NET_RECOMMEND"), _recommend_pressed)
 	_recommend_button.tooltip_text = tr("NET_RECOMMEND_TIP")
 	_recommend_label = _label(box, "", 13, Color("b9ff75"))
 	_recommend_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_apply_rec_button = _button(box, tr("NET_APPLY_RECOMMEND"), _apply_recommended_pressed)
+	_apply_rec_button.visible = false
 	_chat = ChatPanel.new()
 	_chat.custom_minimum_size = Vector2(0, 170)
 	box.add_child(_chat)
@@ -1336,31 +1389,102 @@ func _build_online_panel() -> void:
 	_net_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_net_banner.hide()
 
+func _update_online_turn_timer() -> void:
+	if not is_instance_valid(_turn_timer_bar) or not is_instance_valid(_turn_timer_label):
+		return
+	var rem: float = NetClient.turn_remaining()
+	if rem < 0.0 or game.phase in ["lobby", "game_over"]:
+		_turn_timer_bar.visible = false
+		_turn_timer_label.visible = false
+		return
+	_turn_timer_bar.visible = true
+	_turn_timer_label.visible = true
+	_turn_timer_bar.max_value = maxf(1.0, NetClient.turn_timeout)
+	_turn_timer_bar.value = clampf(rem, 0.0, _turn_timer_bar.max_value)
+	var secs: int = int(ceil(rem))
+	var fmt_key: String = "NET_TURN_TIME_MINE" if _is_my_turn() else "NET_TURN_TIME_OTHER"
+	_turn_timer_label.text = tr(fmt_key) % secs
+
+func _is_local_seat_abandoned() -> bool:
+	for m in NetClient.members():
+		if m.get("seat") != null and int(m.seat) == NetClient.my_seat:
+			return bool(m.get("abandoned", false)) or not bool(m.get("connected", true))
+	return false
+
 func _refresh_online_panel() -> void:
 	if not online or not is_instance_valid(_recommend_button):
 		return
 	var can_ask := _is_my_turn() and game.phase in ["move", "bonus"] and not _busy
 	_recommend_button.disabled = not can_ask
+	if is_instance_valid(_apply_rec_button):
+		_apply_rec_button.visible = can_ask and not _recommended_best.is_empty()
+		_apply_rec_button.text = tr("NET_APPLY_RECOMMEND")
+	if is_instance_valid(_unlock_button):
+		var need_unlock: bool = (not NetClient.is_connected_to_server) or NetClient.my_seat < 0 or _is_local_seat_abandoned() or _has_sync_error
+		_unlock_button.visible = need_unlock and game.phase not in ["lobby", "game_over"]
+		_unlock_button.text = tr("NET_RECLAIM_TURN")
 	if not can_ask and not _busy:
 		_recommend_label.text = ""
+		_recommended_best.clear()
+
+func _unlock_pressed() -> void:
+	_has_sync_error = false
+	if not _net_draining and _net_queue.is_empty():
+		_busy = false
+	if not NetClient.is_connected_to_server:
+		NetClient.connect_to_server()
+	elif not NetClient.room.is_empty() and NetClient.my_seat >= 0:
+		NetClient.request_sync()
+	elif not NetClient.last_room_code.is_empty():
+		NetClient.reclaim_seat(NetClient.last_room_code)
+	_refresh()
 
 func _recommend_pressed() -> void:
 	if online and _is_my_turn():
 		NetClient.send("recommend", {"lang": TranslationServer.get_locale().substr(0, 2)})
+	elif not online and game.phase in ["move", "bonus"]:
+		_on_recommendation(LocalAdvisor.recommend(game, TranslationServer.get_locale().substr(0, 2)))
 
 func _on_recommendation(recommendation: Dictionary) -> void:
 	if not is_instance_valid(_recommend_label):
 		return
 	_recommend_label.text = str(recommendation.get("explanation", ""))
+	_recommended_best.clear()
 	var best: Variant = recommendation.get("best")
-	if best is Dictionary and game.phase == "move" and _is_my_turn() and not _busy:
-		_select_pawn(int(best.pawn))
+	if best is Dictionary:
+		_recommended_best = best.duplicate(true)
+		if game.phase == "move" and _is_my_turn() and not _busy:
+			_select_pawn(int(best.pawn))
+	_refresh_online_panel()
+
+func _apply_recommended_pressed() -> void:
+	if _recommended_best.is_empty() or _busy or not _is_my_turn():
+		return
+	var rec_pawn: int = int(_recommended_best.get("pawn", -1))
+	if game.phase == "bonus" and rec_pawn >= 0:
+		_execute_bonus(rec_pawn)
+		return
+	if game.phase == "move":
+		var rec_mask: int = int(_recommended_best.get("mask", -1))
+		for mv in game.legal_moves():
+			if int(mv.pawn) == rec_pawn and int(mv.mask) == rec_mask:
+				_selected = rec_pawn
+				_execute_move(mv)
+				return
+
+func _on_net_room_changed() -> void:
+	if online and str(NetClient.room.get("status", "")) == "lobby":
+		MatchConfig.return_to_room = true
+		_back_to_menus()
+		return
+	_refresh()
 
 func _on_clock_synced(adjust: float, rtt: float) -> void:
 	if is_instance_valid(_clock_label):
 		_clock_label.text = tr("NET_CLOCK") % [adjust * 1000.0, rtt * 1000.0]
 
 func _on_net_message(message: Dictionary) -> void:
+	_has_sync_error = false
 	_net_queue.append(message)
 	_drain_net_queue()
 
@@ -1382,24 +1506,35 @@ func _apply_net_message(message: Dictionary) -> void:
 				var dice: Array[int] = [int(event.dice[0]), int(event.dice[1])]
 				await _roll_sequence(DicePlayback.from_payload(event.throw), dice)
 			"moved":
+				var ev_seat: int = int(event.get("seat", game.current_player))
+				var ev_pawn: int = int(event.get("pawn", 0))
+				var ev_from: int = int(event.get("from", -1))
+				var ev_to: int = int(event.get("to", 0))
+				if ev_seat >= 0 and ev_seat < game.players.size():
+					camera.focus_points([
+						board.to_global(_position_for_progress(ev_seat, ev_pawn, ev_from)),
+						board.to_global(_position_for_progress(ev_seat, ev_pawn, ev_to))
+					])
 				for move in game.legal_moves():
-					if int(move.pawn) == int(event.pawn) and int(move.mask) == int(event.mask):
+					if int(move.pawn) == ev_pawn and int(move.mask) == int(event.mask):
 						await _animate_move(move)
 						break
 			"bonus":
 				await _animate_bonus(int(event.pawn))
 	# The server's snapshot is authoritative: repair the mirror if it ever diverged.
 	if not game.matches_snapshot(state):
-		if event is Dictionary and str(event.type) != "started":
+		if event is Dictionary and str(event.type) not in ["started", "rejoined"]:
 			push_warning("Local rules diverged from the server; resynchronizing.")
 		game.load_snapshot(state)
 	_busy = false
 	_refresh()
 
 func _on_net_error(code: String, message: String) -> void:
+	if code in ["wrong_phase", "not_your_turn", "illegal_move", "not_in_room"]:
+		_has_sync_error = true
 	if _busy and _net_queue.is_empty() and not _net_draining:
 		_busy = false # A rejected request: unlock the board.
-		_refresh()
+	_refresh()
 	_flash_banner(NetClient.error_text(code, message))
 
 func _flash_banner(text: String, seconds: float = 3.0) -> void:
@@ -1414,9 +1549,12 @@ func _flash_banner(text: String, seconds: float = 3.0) -> void:
 func _on_net_connection(connected: bool) -> void:
 	if connected:
 		_net_banner.hide()
+		if not NetClient.room.is_empty():
+			NetClient.request_sync()
 	else:
 		_net_banner.text = tr("NET_RECONNECTING")
 		_net_banner.show()
+	_refresh()
 
 func _lobby_pressed() -> void:
 	if online:

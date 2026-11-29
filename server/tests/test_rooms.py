@@ -1,6 +1,7 @@
 import asyncio
 
 from parques_server.rooms import RoomManager
+from parques_server.rules import FINISHED
 from tests.conftest import new_player, quick_throw
 
 
@@ -111,7 +112,7 @@ def play_to_end(manager, members_by_seat, room):
             mv = manager.rng.choice(room.rules.legal_moves())
             send(manager, m, type="move", pawn=mv["pawn"], mask=mv["mask"])
         elif ph == "bonus":
-            pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != 89)
+            pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != FINISHED)
             send(manager, m, type="bonus", pawn=pawn)
     return steps
 
@@ -169,7 +170,7 @@ async def test_grace_expiry_triggers_autoplay_and_finishes_game():
                 mv = mgr.rng.choice(room.rules.legal_moves())
                 send(mgr, host, type="move", pawn=mv["pawn"], mask=mv["mask"])
             elif ph == "bonus":
-                pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != 89)
+                pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != FINISHED)
                 send(mgr, host, type="bonus", pawn=pawn)
     assert room.rules.phase == "game_over"
 
@@ -253,3 +254,50 @@ def test_integral_floats_are_accepted_as_ints(manager):
     assert client.last("error") is None
     send(manager, member, type="set_color", color=1.0)  # tambien en otros mensajes
     assert client.last("error")["code"] == "wrong_phase"  # llego a la logica, no fallo por tipo
+
+
+def test_reclaim_seat_turn_timeout_and_wrong_phase_self_heal():
+    import random
+    mgr = RoomManager(turn_timeout=60.0, autoplay_delay=0.0, rng=random.Random(19), dice_roller=quick_throw)
+    hc, host = new_player(mgr)
+    send(mgr, host, type="create_room", name="Felipe", color=0, max_players=4)
+    code = hc.last("room_state")["room"]["code"]
+    send(mgr, host, type="add_bot")
+    send(mgr, host, type="start_game")
+    room = mgr.rooms[code]
+    assert hc.last("game_state")["turn_timeout"] == 60.0
+    assert hc.last("game_state")["turn_deadline"] is not None
+
+    # Turno del humano en carcel: el servidor simula/aplica pares y libera ficha
+    room.rules.phase = "await_roll"
+    room.rules.current_player = 0
+    room.rules.pawns[0] = [-1, -1, -1, -1]
+    from parques_server.dice_sim import Throw
+    mgr._finish_roll(room, 0, Throw(values=[4, 4], fps=60, frames=1, duration=0.0, data=b""), False)
+    assert room.rules.phase == "move"
+    send(mgr, host, type="move", pawn=0, mask=3)
+    assert room.rules.pawns[0][0] == 0 and room.rules.phase == "await_roll"
+
+    # Autocuracion ante wrong_phase: devuelve error + game_state autoritativo
+    hc.inbox.clear()
+    send(mgr, host, type="move", pawn=0, mask=3)
+    assert hc.last("error")["code"] == "wrong_phase"
+    assert hc.last("game_state") is not None and hc.last("game_state")["state"]["phase"] == "await_roll"
+
+    # El jugador sale de la partida con 1 bot: la sala se pausa en el mismo turno y permite retomar
+    send(mgr, host, type="leave_room")
+    assert code in mgr.rooms and room.turn_deadline is None
+    rc, returning = new_player(mgr)
+    send(mgr, returning, type="list_rooms")
+    assert any(r["code"] == code and r.get("reclaimable") is True for r in rc.last("room_list")["rooms"])
+    send(mgr, returning, type="join_room", code=code, name="Felipe")
+    assert room.seats[0] is returning and not returning.abandoned
+    assert rc.last("game_state")["event"]["type"] == "rejoined"
+    send(mgr, returning, type="roll")
+    assert rc.last("game_state")["event"]["type"] == "rolled"
+
+    # Vencimiento del temporizador de 60s juega automaticamente sin marcar abandono
+    seat = room.rules.current_player
+    room.seats[seat] = returning
+    mgr._turn_timeout_step(room)
+    assert not returning.abandoned

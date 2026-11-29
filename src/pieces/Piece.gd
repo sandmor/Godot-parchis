@@ -33,6 +33,7 @@ signal piece_selected()
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D if has_node("CollisionShape3D") else null
 
 var _active_tween: Tween = null
+var _awaiting_finish: bool = false
 
 # --- Delegated Visual Properties (for backward compatibility) ---
 
@@ -120,17 +121,22 @@ func play_arrival() -> void:
 
 # --- High-level Board Movement Methods ---
 
-## Kills any active tween movement on this piece.
+## Kills any active tween movement on this piece and unblocks any pending awaiter.
 func kill_movement() -> void:
+	var was_awaiting: bool = _awaiting_finish
+	_awaiting_finish = false
 	if _active_tween and _active_tween.is_valid():
 		_active_tween.kill()
 	_active_tween = null
 	if is_instance_valid(visual):
 		visual.moving = false
+	if was_awaiting:
+		movement_finished.emit()
 
 ## Moves the piece from jail to the exit point with a parabolic launch leap.
 func move_release_to(destination: Vector3) -> Signal:
 	kill_movement()
+	_awaiting_finish = true
 	_ensure_visual()
 	visual.moving = true
 	visual.play_launch()
@@ -143,6 +149,7 @@ func move_release_to(destination: Vector3) -> Signal:
 	return movement_finished
 
 func _on_release_finished(destination: Vector3) -> void:
+	_awaiting_finish = false
 	if is_instance_valid(visual):
 		visual.moving = false
 		visual.play_arrival()
@@ -152,6 +159,7 @@ func _on_release_finished(destination: Vector3) -> void:
 ## Moves the piece tile-by-tile along the waypoint path, then settles at final_target.
 func move_steps_to(waypoints: Array[Vector3], final_target: Vector3) -> Signal:
 	kill_movement()
+	_awaiting_finish = true
 	_ensure_visual()
 	visual.moving = true
 	var step_time: float = step_duration()
@@ -165,6 +173,7 @@ func move_steps_to(waypoints: Array[Vector3], final_target: Vector3) -> Signal:
 	return movement_finished
 
 func _on_steps_finished(final_target: Vector3) -> void:
+	_awaiting_finish = false
 	if is_instance_valid(visual):
 		visual.moving = false
 		visual.play_arrival()
@@ -174,6 +183,7 @@ func _on_steps_finished(final_target: Vector3) -> void:
 ## Special bonus promotion leap directly to the center goal core.
 func move_bonus_to(goal_position: Vector3) -> Signal:
 	kill_movement()
+	_awaiting_finish = true
 	_ensure_visual()
 	visual.play_launch()
 	_active_tween = create_tween()
@@ -183,6 +193,7 @@ func move_bonus_to(goal_position: Vector3) -> Signal:
 	return movement_finished
 
 func _on_bonus_finished(goal_position: Vector3) -> void:
+	_awaiting_finish = false
 	if is_instance_valid(visual):
 		visual.moving = false
 		visual.play_arrival()
@@ -192,7 +203,12 @@ func _on_bonus_finished(goal_position: Vector3) -> void:
 ## Smooth position interpolation for sync, captures, or re-centering.
 func move_smooth_to(target_pos: Vector3, duration: float = 0.3) -> Signal:
 	kill_movement()
+	_awaiting_finish = true
 	_active_tween = create_tween()
 	_active_tween.tween_property(self, "position", target_pos, duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_active_tween.finished.connect(func(): movement_finished.emit(), CONNECT_ONE_SHOT)
+	_active_tween.finished.connect(_on_smooth_finished, CONNECT_ONE_SHOT)
 	return movement_finished
+
+func _on_smooth_finished() -> void:
+	_awaiting_finish = false
+	movement_finished.emit()

@@ -30,6 +30,7 @@ var _guest_box: VBoxContainer
 # hub view
 var _hello_label: Label
 var _size_option: OptionButton
+var _allow_guests_check: CheckBox
 var _create_button: Button
 var _code_input: LineEdit
 var _join_button: Button
@@ -40,6 +41,8 @@ var _logout_button: Button
 # room view
 var _room_code: LineEdit
 var _copy_button: Button
+var _room_size_option: OptionButton
+var _room_guests_check: CheckBox
 var _members_box: VBoxContainer
 var _color_option: OptionButton
 var _color_label: Label
@@ -162,6 +165,13 @@ func _build_connect(parent: Node) -> void:
 	_url_input = _line_edit(box)
 	_url_input.text = NetClient.server_url
 	_url_input.text_submitted.connect(func(_t: String): _connect_pressed())
+	var presets := HBoxContainer.new()
+	presets.add_theme_constant_override("separation", 8)
+	box.add_child(presets)
+	var lan_btn := _button(presets, func(): _url_input.text = "ws://127.0.0.1:8765")
+	lan_btn.set_meta("key", "NET_PRESET_LAN")
+	var cloud_btn := _button(presets, func(): _url_input.text = "wss://parques-backend.onrender.com")
+	cloud_btn.set_meta("key", "NET_PRESET_CLOUD")
 	var row := HBoxContainer.new()
 	box.add_child(row)
 	_connect_button = _button(row, _connect_pressed)
@@ -187,6 +197,8 @@ func _build_account(parent: Node) -> void:
 	box.add_child(_guest_box)
 	_label(_guest_box, "", 14).set_meta("key", "NET_GUEST_NAME")
 	_guest_input = _line_edit(_guest_box)
+	_guest_input.text = NetClient.last_guest_name
+	_guest_input.text_submitted.connect(func(_t: String): _guest_pressed())
 	_guest_button = _button(_guest_box, _guest_pressed)
 	_guest_button.set_meta("key", "NET_PLAY_GUEST")
 	var leave := _button(box, _disconnect_pressed)
@@ -196,10 +208,15 @@ func _build_hub(parent: Node) -> void:
 	var box := _view_box(parent, "hub")
 	_hello_label = _label(box, "", 16, ACCENT)
 	var create := HBoxContainer.new()
+	create.add_theme_constant_override("separation", 10)
 	box.add_child(create)
 	_label(create, "", 14).set_meta("key", "MULTI_CAPACITY")
 	_size_option = OptionButton.new()
 	create.add_child(_size_option)
+	_allow_guests_check = CheckBox.new()
+	_allow_guests_check.button_pressed = true
+	_allow_guests_check.set_meta("key", "NET_ALLOW_GUESTS")
+	create.add_child(_allow_guests_check)
 	_create_button = _button(create, _create_pressed)
 	_create_button.set_meta("key", "MULTI_CREATE")
 	var join := HBoxContainer.new()
@@ -207,6 +224,7 @@ func _build_hub(parent: Node) -> void:
 	_label(join, "", 14).set_meta("key", "MULTI_ROOM_CODE")
 	_code_input = _line_edit(join)
 	_code_input.max_length = 8
+	_code_input.text = NetClient.last_room_code
 	_code_input.text_submitted.connect(func(_t: String): _join_pressed(_code_input.text))
 	_join_button = _button(join, func(): _join_pressed(_code_input.text))
 	_join_button.set_meta("key", "MULTI_JOIN")
@@ -227,6 +245,7 @@ func _build_hub(parent: Node) -> void:
 func _build_room(parent: Node) -> void:
 	var box := _view_box(parent, "room")
 	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
 	box.add_child(head)
 	_label(head, "", 14).set_meta("key", "MULTI_ROOM_CODE")
 	_room_code = LineEdit.new()
@@ -236,6 +255,19 @@ func _build_room(parent: Node) -> void:
 		DisplayServer.clipboard_set(_room_code.text)
 		_set_status(tr("MULTI_COPIED"), GOOD))
 	_copy_button.set_meta("key", "MULTI_COPY")
+	_room_size_option = OptionButton.new()
+	_room_size_option.item_selected.connect(func(idx: int):
+		var desired: int = _room_size_option.get_item_id(idx)
+		if NetClient.is_host() and desired != int(NetClient.room.get("max_players", 4)):
+			NetClient.send("set_max_players", {"max_players": desired}))
+	head.add_child(_room_size_option)
+	_room_guests_check = CheckBox.new()
+	_room_guests_check.button_pressed = true
+	_room_guests_check.set_meta("key", "NET_ALLOW_GUESTS")
+	_room_guests_check.toggled.connect(func(pressed: bool):
+		if NetClient.is_host() and NetClient.is_logged_in() and pressed != bool(NetClient.room.get("allow_guests", true)):
+			NetClient.send("set_allow_guests", {"allow_guests": pressed}))
+	head.add_child(_room_guests_check)
 	_members_box = VBoxContainer.new()
 	_members_box.add_theme_constant_override("separation", 6)
 	box.add_child(_members_box)
@@ -304,6 +336,7 @@ func _guest_pressed() -> void:
 		_set_status(tr("MULTI_NAME_REQUIRED"))
 		return
 	_guest_name = nickname
+	NetClient.save_guest_name(nickname)
 	show_view("hub")
 	_refresh_hub()
 
@@ -317,7 +350,13 @@ func _disconnect_pressed() -> void:
 	_set_status("")
 
 func _create_pressed() -> void:
-	NetClient.send("create_room", {"name": _display_name(), "color": 0, "max_players": _size_option.get_selected_id()})
+	var allow_guests: bool = true if not NetClient.is_logged_in() else _allow_guests_check.button_pressed
+	NetClient.send("create_room", {
+		"name": _display_name(),
+		"color": 0,
+		"max_players": _size_option.get_selected_id(),
+		"allow_guests": allow_guests
+	})
 
 func _join_pressed(code: String) -> void:
 	code = code.strip_edges().to_upper()
@@ -377,6 +416,8 @@ func _on_auth_changed() -> void:
 func _on_room_changed() -> void:
 	if _starting:
 		return
+	if str(NetClient.room.get("status", "lobby")) == "playing":
+		return
 	if _view != "room":
 		_chat.clear_log()
 	show_view("room")
@@ -390,7 +431,9 @@ func _on_room_left() -> void:
 
 func _on_game_message(message: Dictionary) -> void:
 	var event: Variant = message.get("event")
-	if event is Dictionary and str(event.get("type")) == "started" and not _starting:
+	var status: String = str(NetClient.room.get("status", ""))
+	var is_entry_event: bool = event is Dictionary and str(event.get("type")) in ["started", "rejoined"]
+	if (is_entry_event or status == "playing") and not _starting:
 		_starting = true
 		online_match_started.emit()
 
@@ -401,8 +444,18 @@ func _on_room_list(rooms: Array) -> void:
 		return
 	for room in rooms:
 		var code := str(room.code)
+		var is_reclaim: bool = bool(room.get("reclaimable", false)) or str(room.get("status", "lobby")) == "playing"
+		var allow_g: bool = bool(room.get("allow_guests", true))
 		var button := _button(_rooms_box, func(): _join_pressed(code))
-		button.text = tr("NET_ROOM_ENTRY") % [code, str(room.host_name), int(room.players), int(room.max_players)]
+		if is_reclaim:
+			var r_names: Array = room.get("reclaim_names", []) if room.get("reclaim_names", []) is Array else []
+			var seat_hint: String = str(r_names[0]) if not r_names.is_empty() else str(room.host_name)
+			button.text = tr("NET_ROOM_RECLAIM") % [code, seat_hint]
+			button.add_theme_color_override("font_color", GOOD)
+		elif not allow_g:
+			button.text = tr("NET_ROOM_ENTRY_AUTH") % [code, str(room.host_name), int(room.players), int(room.max_players)]
+		else:
+			button.text = tr("NET_ROOM_ENTRY") % [code, str(room.host_name), int(room.players), int(room.max_players)]
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 
 func _on_stats(stats: Dictionary) -> void:
@@ -437,7 +490,28 @@ func _refresh_account() -> void:
 func _refresh_hub() -> void:
 	_hello_label.text = tr("NET_SIGNED_IN") % _display_name()
 	_stats_button.disabled = not NetClient.is_logged_in()
+	# Si el anfitrión no tiene cuenta (es invitado), permitir invitados queda seleccionado automáticamente
+	if not NetClient.is_logged_in():
+		_allow_guests_check.set_pressed_no_signal(true)
+		_allow_guests_check.disabled = true
+	else:
+		_allow_guests_check.disabled = false
+	if _code_input.text.strip_edges().is_empty() and not NetClient.last_room_code.is_empty():
+		_code_input.text = NetClient.last_room_code
 	NetClient.send("list_rooms")
+
+func _card_style(bg: Color, border: Color, left_width: int = 3) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.border_width_left = left_width
+	style.set_corner_radius_all(5)
+	style.content_margin_left = 12
+	style.content_margin_right = 12
+	style.content_margin_top = 8
+	style.content_margin_bottom = 8
+	return style
 
 func _refresh_room() -> void:
 	var room := NetClient.room
@@ -445,6 +519,7 @@ func _refresh_room() -> void:
 	_clear(_members_box)
 	var members: Array = NetClient.members()
 	var capacity := int(room.get("max_players", 4))
+	var allow_guests := bool(room.get("allow_guests", true))
 	var taken: Array[int] = []
 	var mine: Dictionary = {}
 	for member in members:
@@ -453,7 +528,10 @@ func _refresh_room() -> void:
 			mine = member
 		_add_member_row(member)
 	for _empty in range(capacity - members.size()):
-		_label(_members_box, tr("SLOT_WAIT_PLACEHOLDER"), 13, Color(0.55, 0.62, 0.68))
+		var wait_card := PanelContainer.new()
+		wait_card.add_theme_stylebox_override("panel", _card_style(Color(0.025, 0.045, 0.07, 0.55), Color(0.22, 0.34, 0.42, 0.45), 2))
+		_members_box.add_child(wait_card)
+		_label(wait_card, tr("SLOT_WAIT_PLACEHOLDER"), 13, Color(0.55, 0.62, 0.68))
 	# Only the player's own colour is editable, and only free colours can be taken.
 	if not mine.is_empty():
 		_color_option.select(_color_option.get_item_index(int(mine.color)))
@@ -461,6 +539,12 @@ func _refresh_room() -> void:
 			var color_id := _color_option.get_item_id(index)
 			_color_option.set_item_disabled(index, color_id in taken and color_id != int(mine.color))
 	var host := NetClient.is_host()
+	var size_idx := _room_size_option.get_item_index(capacity)
+	if size_idx >= 0:
+		_room_size_option.select(size_idx)
+	_room_size_option.disabled = not host
+	_room_guests_check.set_pressed_no_signal(true if (host and not NetClient.is_logged_in()) else allow_guests)
+	_room_guests_check.disabled = not (host and NetClient.is_logged_in())
 	_bot_button.visible = host
 	_bot_button.disabled = members.size() >= capacity
 	_start_button.visible = host
@@ -468,25 +552,46 @@ func _refresh_room() -> void:
 	_color_option.disabled = false
 
 func _add_member_row(member: Dictionary) -> void:
+	var faction_colors: Array[Color] = [Color("ff536c"), Color("48e7a0"), Color("5c9dff"), Color("ffcf58")]
+	var c_id: int = clampi(int(member.color), 0, 3)
+	var f_col: Color = faction_colors[c_id]
+	var is_me: bool = str(member.player_id) == NetClient.player_id
+	var card := PanelContainer.new()
+	card.add_theme_stylebox_override("panel", _card_style(
+		Color(0.055, 0.12, 0.17, 0.85) if is_me else Color(0.03, 0.06, 0.095, 0.78),
+		f_col if is_me else Color(f_col, 0.65),
+		4
+	))
+	_members_box.add_child(card)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
-	_members_box.add_child(row)
+	card.add_child(row)
+	var swatch := ColorRect.new()
+	swatch.custom_minimum_size = Vector2(10, 24)
+	swatch.color = f_col
+	row.add_child(swatch)
 	var title := _label(row, str(member.name), 15)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_label(row, PlayerSlot.faction_label(int(member.color)), 13, Color(0.7, 0.85, 0.9))
+	_label(row, PlayerSlot.faction_label(c_id), 13, Color(0.75, 0.88, 0.94))
 	var tags: Array[String] = []
 	if str(member.player_id) == str(NetClient.room.get("host_id", "")):
 		tags.append(tr("SLOT_HOST"))
 	if bool(member.get("bot", false)):
 		tags.append(tr("NET_BOT"))
+	elif bool(member.get("guest", false)):
+		tags.append(tr("NET_GUEST_TAG"))
 	if not bool(member.get("connected", true)):
 		tags.append(tr("NET_OFFLINE"))
-	if str(member.player_id) == NetClient.player_id:
+	if is_me:
 		tags.append(tr("NET_YOU"))
 	_label(row, " · ".join(tags), 12, ACCENT)
-	if bool(member.get("bot", false)) and NetClient.is_host():
-		var remove := _button(row, func(): NetClient.send("remove_bot", {"player_id": str(member.player_id)}))
-		remove.text = tr("NET_REMOVE")
+	if NetClient.is_host() and not is_me:
+		if bool(member.get("bot", false)):
+			var remove := _button(row, func(): NetClient.send("remove_bot", {"player_id": str(member.player_id)}))
+			remove.text = tr("NET_REMOVE")
+		else:
+			var kick := _button(row, func(): NetClient.send("kick", {"player_id": str(member.player_id)}))
+			kick.text = tr("NET_KICK")
 
 func _clear(box: Node) -> void:
 	for child in box.get_children():
@@ -502,9 +607,13 @@ func _refresh_texts() -> void:
 	_title.text = tr("MULTI_TITLE")
 	_subtitle.text = tr("NET_SUBTITLE")
 	_size_option.clear()
+	_room_size_option.clear()
 	for count in [2, 3, 4]:
-		_size_option.add_item(tr("LOBBY_PLAYERS_COUNT").format({"count": count}), count)
+		var cap_txt: String = tr("LOBBY_PLAYERS_COUNT").format({"count": count})
+		_size_option.add_item(cap_txt, count)
+		_room_size_option.add_item(cap_txt, count)
 	_size_option.select(2)
+	_room_size_option.select(2)
 	_code_input.placeholder_text = tr("MULTI_CODE_PLACEHOLDER")
 	_user_input.placeholder_text = tr("NET_USERNAME")
 	_pass_input.placeholder_text = tr("NET_PASSWORD")

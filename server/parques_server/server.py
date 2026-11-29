@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
+from collections import deque
 from http import HTTPStatus
 
 from websockets.asyncio.server import ServerConnection, serve
@@ -15,6 +17,8 @@ log = logging.getLogger("parques")
 
 MAX_MESSAGE_BYTES = 4096
 OUTBOX_LIMIT = 200
+RATE_LIMIT_PER_SEC = 40
+CLEANUP_INTERVAL_SECONDS = 60.0
 
 
 class WsClient:
@@ -52,8 +56,20 @@ def make_handler(manager: RoomManager):
     async def handler(ws: ServerConnection) -> None:
         client = WsClient(ws)
         client.member = manager.connect(client)
+        recent_msgs: deque[float] = deque()
         try:
             async for raw in ws:
+                now = time.monotonic()
+                while recent_msgs and now - recent_msgs[0] > 1.0:
+                    recent_msgs.popleft()
+                if len(recent_msgs) >= RATE_LIMIT_PER_SEC:
+                    client.send({
+                        "type": "error",
+                        "code": "rate_limited",
+                        "message": "Demasiados mensajes por segundo.",
+                    })
+                    continue
+                recent_msgs.append(now)
                 if isinstance(raw, bytes):
                     client.send({"type": "error", "code": "bad_request", "message": "Usa texto JSON."})
                     continue
@@ -79,13 +95,31 @@ def _process_request(connection: ServerConnection, request):
     return None
 
 
+async def _cleanup_loop(manager: RoomManager) -> None:
+    while True:
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+        closed = manager.cleanup_idle_rooms()
+        if closed:
+            log.info("Limpieza periodica: %d sala(s) inactiva(s) cerrada(s)", closed)
+
+
 async def run(host: str, port: int, manager: RoomManager) -> None:
-    async with serve(
-        make_handler(manager),
-        host,
-        port,
-        max_size=MAX_MESSAGE_BYTES,
-        process_request=_process_request,
-    ) as server:
-        log.info("Servidor de Parques escuchando en ws://%s:%d", host, port)
-        await server.serve_forever()
+    cleanup_task = asyncio.create_task(_cleanup_loop(manager))
+    try:
+        async with serve(
+            make_handler(manager),
+            host,
+            port,
+            max_size=MAX_MESSAGE_BYTES,
+            ping_interval=20,
+            ping_timeout=20,
+            process_request=_process_request,
+        ) as server:
+            log.info("Servidor de Parques escuchando en ws://%s:%d", host, port)
+            await server.serve_forever()
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass

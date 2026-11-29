@@ -93,6 +93,10 @@ func load_snapshot(state: Dictionary) -> void:
 	captured.clear()
 	for entry in state.captured:
 		captured.append({"player": int(entry.player), "pawn": int(entry.pawn)})
+	if state.has("opening_scores") and state.opening_scores is Dictionary:
+		_opening_scores.clear()
+		for k in state.opening_scores:
+			_opening_scores[int(k)] = int(state.opening_scores[k])
 	changed.emit()
 
 ## True when this mirror already equals a server snapshot (no correction needed).
@@ -101,6 +105,17 @@ func matches_snapshot(state: Dictionary) -> bool:
 		return false
 	if current_player != int(state.current_player) or winner != int(state.winner):
 		return false
+	if jail_attempts != int(state.jail_attempts) or consecutive_doubles != int(state.consecutive_doubles):
+		return false
+	if state.has("dice_remaining") and state.dice_remaining.size() == 2:
+		if dice_remaining[0] != bool(state.dice_remaining[0]) or dice_remaining[1] != bool(state.dice_remaining[1]):
+			return false
+	if state.has("last_roll"):
+		if last_roll.size() != state.last_roll.size():
+			return false
+		for i in range(last_roll.size()):
+			if int(last_roll[i]) != int(state.last_roll[i]):
+				return false
 	for index in range(pawns.size()):
 		for pawn in range(4):
 			if int(pawns[index][pawn]) != int(state.pawns[index][pawn]):

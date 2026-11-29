@@ -60,9 +60,13 @@ terminar (SQLite, `--db`); los invitados y bots no entran en las estadisticas.
 
 | Cliente -> servidor | Respuesta |
 |---|---|
-| `{"type":"list_rooms"}` | `room_list` con salas abiertas (`code`, `host_name`, `players`, `max_players`) |
-| `{"type":"create_room","name":"Ana","color":0,"max_players":4}` | `room_state` |
-| `{"type":"join_room","code":"MEX2K","name":"Beto","color":2}` | `room_state` a todos. `color` es opcional (se asigna uno libre). |
+| `{"type":"list_rooms"}` | `room_list` con salas abiertas (`allow_guests`) y partidas en curso con asientos recuperables (`reclaimable:true`, `reclaim_names`) |
+| `{"type":"create_room","name":"Ana","color":0,"max_players":4,"allow_guests":true}` | `room_state`. Si el anfitrion no tiene cuenta (es invitado), `allow_guests` queda `true` automaticamente. |
+| `{"type":"join_room","code":"MEX2K","name":"Beto","color":2}` | `room_state` a todos (`color` opcional). Si `allow_guests:false`, rechaza invitados con `auth_required`. Si la partida esta en curso y hay un asiento desconectado/abandonado, lo retoma (`event.type="rejoined"`). |
+| `{"type":"set_allow_guests","allow_guests":false}` | Solo anfitrion con cuenta registrada en el lobby (si no hay invitados ya dentro). `room_state` a todos. |
+| `{"type":"set_max_players","max_players":3}` | Solo anfitrion en el lobby (`2..4`, `>=` miembros actuales). `room_state` a todos. |
+| `{"type":"kick","player_id":"..."}` | Solo anfitrion en el lobby. Retira al jugador o bot (`kicked` + `left_room`). |
+| `{"type":"sync"}` / `{"type":"reclaim"}` | Sincroniza `room_state` + `game_state` y reactiva el control humano (`abandoned:false`). |
 | `{"type":"set_color","color":1}` | `room_state` a todos |
 | `{"type":"start_game"}` | Solo anfitrion, minimo 2 jugadores. `room_state` + `game_state` (`event.type="started"`) |
 | `{"type":"add_bot"}` / `{"type":"remove_bot","player_id":"..."}` | Solo anfitrion, en el lobby. `room_state` (los bots llevan `"bot":true`) |
@@ -123,7 +127,8 @@ si no, `error` con `not_your_turn`.
           "legal_moves":[{"pawn":2,"mask":3,"steps":8,"target":13,"kind":"move"}]},
  "event":{"type":"rolled|moved|bonus|started","seat":0,"auto":false, "...":"..."}}
 ```
-- `pawns[seat][i]`: -1 carcel, 0 salida, 89 (`GOAL`) llegada. Mismos valores que `ParquesRules.gd`.
+- `pawns[seat][i]`: -1 carcel, 0 salida, 99 (`GOAL`) llegada. Mismos valores que `ParquesRules.gd`.
+- `turn_deadline` y `turn_timeout` (60 s por defecto) indican el limite de tiempo sincronizado del turno humano actual.
 - `event` sirve para animar: `rolled{dice,throw}` (reproduccion fisica, ver "Dados fisicos"), `moved{pawn,mask,from,to,captured}`, `bonus{pawn}`.
   `auto:true` = jugada hecha por el servidor por un jugador ausente.
 - Fin: `state.phase == "game_over"` y `state.winner`.

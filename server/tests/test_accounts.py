@@ -4,6 +4,7 @@ import pytest
 
 from parques_server.db import Database
 from parques_server.rooms import RoomManager
+from parques_server.rules import FINISHED
 from tests.conftest import new_player, quick_throw
 from tests.test_rooms import send
 
@@ -82,6 +83,39 @@ def test_guests_allowed_when_not_required(db):
     assert c.last("room_state")["room"]["members"][0]["name"] == "Invitado"
 
 
+def test_host_decides_whether_guests_are_allowed(db):
+    mgr = RoomManager(db=db, dice_roller=quick_throw, require_auth=False)
+    # 1) Si el anfitrion NO tiene cuenta (invitado), allow_guests se activa automaticamente y no puede desactivarse
+    gc, guest_host = new_player(mgr)
+    send(mgr, guest_host, type="create_room", name="HostInvitado", color=0, allow_guests=False)
+    room_info = gc.last("room_state")["room"]
+    assert room_info["allow_guests"] is True
+    send(mgr, guest_host, type="set_allow_guests", allow_guests=False)
+    assert gc.last("error")["code"] == "auth_required"
+    assert mgr.rooms[room_info["code"]].allow_guests is True
+
+    # 2) Si el anfitrion SI tiene cuenta, puede bloquear invitados o permitirlos
+    hc, reg_host = login_as(mgr, "Capitan")
+    send(mgr, reg_host, type="create_room", color=0, allow_guests=False)
+    code = hc.last("room_state")["room"]["code"]
+    assert hc.last("room_state")["room"]["allow_guests"] is False
+
+    g2c, guest_joiner = new_player(mgr)
+    send(mgr, guest_joiner, type="join_room", code=code, name="Visitante")
+    assert g2c.last("error")["code"] == "auth_required"
+
+    # Otro jugador con cuenta si puede entrar
+    r2c, reg_joiner = login_as(mgr, "Piloto")
+    send(mgr, reg_joiner, type="join_room", code=code)
+    assert len(hc.last("room_state")["room"]["members"]) == 2
+
+    # Si el anfitrion con cuenta habilita invitados, el invitado ya puede entrar
+    send(mgr, reg_host, type="set_allow_guests", allow_guests=True)
+    assert hc.last("room_state")["room"]["allow_guests"] is True
+    send(mgr, guest_joiner, type="join_room", code=code, name="Visitante")
+    assert len(hc.last("room_state")["room"]["members"]) == 3
+
+
 def play_to_the_end(mgr, code, players):
     room = mgr.rooms[code]
     for _ in range(20000):
@@ -96,7 +130,7 @@ def play_to_the_end(mgr, code, players):
             send(mgr, member, type="move", pawn=mv["pawn"], mask=mv["mask"])
         elif ph == "bonus":
             seat = room.rules.current_player
-            pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != 89)
+            pawn = next(p for p in range(4) if room.rules.pawns[seat][p] != FINISHED)
             send(mgr, member, type="bonus", pawn=pawn)
     raise AssertionError("la partida no termino")
 

@@ -18,7 +18,8 @@ python3 -m pytest                            # la prueba de sesgo de los dados t
 | Opcion | Para que |
 |---|---|
 | `--db parques.sqlite3` | archivo de cuentas y partidas (se crea solo) |
-| `--allow-guests` | permite jugar sin registrarse (por defecto hace falta cuenta) |
+| `--require-auth` | exige cuenta globalmente en todo el servidor (por defecto cada anfitrion decide en su sala si permite invitados) |
+| `--turn-timeout 60` | segundos de inactividad en un turno humano antes de jugar automaticamente |
 | `--workers 4` | hilos para dados, contrasenas y base de datos |
 | `--sync-timeout 2` | segundos maximos de la ronda de Berkeley al iniciar (0 = sin sincronizar) |
 | `--grace 60` | segundos para reconectarse antes de que el servidor juegue por ti |

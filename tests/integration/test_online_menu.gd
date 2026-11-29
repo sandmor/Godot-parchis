@@ -35,7 +35,18 @@ func _run() -> void:
 		if await _until(func(): return menu._view == "account", 1.0):
 			break
 	check(menu._view == "account", "Connecting leads to the account screen")
-	check(not menu._guest_box.visible, "Guests are hidden when the server requires accounts")
+	check(menu._guest_box.visible, "Guests are available so hosts can play with or without an account")
+
+	# Guest host automatically enables and locks allow_guests.
+	menu._guest_input.text = "InvitadoHost"
+	menu._guest_pressed()
+	check(menu._view == "hub", "Guest enters the hub")
+	check(menu._allow_guests_check.button_pressed and menu._allow_guests_check.disabled, "Guest host has allow_guests auto-selected and locked")
+	menu._disconnect_pressed()
+	for _attempt in range(30):
+		menu._connect_pressed()
+		if await _until(func(): return menu._view == "account", 1.0):
+			break
 
 	menu._auth_pressed("login")
 	check(not menu._status.text.is_empty(), "Empty credentials are refused with a message")
@@ -50,6 +61,7 @@ func _run() -> void:
 	menu._auth_pressed("register")
 	check(await _until(func(): return menu._view == "hub", 5.0), "Registering signs in and opens the hub")
 	check(menu._hello_label.text.contains("Ana"), "The hub greets the account")
+	check(not menu._allow_guests_check.disabled, "Logged-in host decides whether guests are allowed")
 
 	# Rooms.
 	menu._join_pressed("ZZZZZ")
