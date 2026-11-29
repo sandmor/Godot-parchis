@@ -23,7 +23,7 @@ custom_minimum_size = Vector2(160, 36)
 layout_mode = 2
 size_flags_horizontal = 3
 placeholder_text = "Nombre Jugador 1"
-max_length = 24
+max_length = 20
 clear_button_enabled = true
 
 [node name="FactionOption" type="OptionButton" parent="."]
@@ -34,11 +34,20 @@ fit_to_longest_item = false
 
 [node name="RoleBadge" type="Label" parent="."]
 visible = false
-custom_minimum_size = Vector2(60, 0)
+custom_minimum_size = Vector2(86, 0)
 layout_mode = 2
 theme_override_colors/font_color = Color(0.411765, 0.894118, 0.921569, 1)
 theme_override_font_sizes/font_size = 12
-text = "Host"
+text = "HOST"
 horizontal_alignment = 1
 vertical_alignment = 1
+
+[node name="KickButton" type="Button" parent="."]
+visible = false
+custom_minimum_size = Vector2(72, 32)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 12
+text = "Quitar"
+tooltip_text = "Retirar jugador de la sala"
 

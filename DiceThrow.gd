@@ -278,7 +278,10 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1, target_value
 	while not _resolved and _quiet_time < .2:
 		await get_tree().process_frame
 	if not _resolved:
-		_apply_target_orientations()
+		if _target_values.size() >= 2 and not _skip:
+			await _smooth_align_to_targets()
+		else:
+			_apply_target_orientations()
 		_resolve()
 	result_ready.emit(_values.duplicate())
 	var hold := 0.0
@@ -295,6 +298,32 @@ func _apply_target_orientations() -> void:
 			var val: int = _target_values[index]
 			if val >= 1 and val <= 6:
 				dice[index].basis = Basis.from_euler(LANDING_ROTATIONS[val - 1])
+
+func _smooth_align_to_targets() -> void:
+	_simulating = false
+	var start_quats: Array[Quaternion] = []
+	var end_quats: Array[Quaternion] = []
+	for index in range(2):
+		dice[index].contacts_enabled = false
+		dice[index].freeze = true
+		dice[index].linear_velocity = Vector3.ZERO
+		dice[index].angular_velocity = Vector3.ZERO
+		start_quats.append(dice[index].basis.get_rotation_quaternion().normalized())
+		var val: int = _target_values[index] if _target_values.size() > index else dice[index].top_value()
+		if val >= 1 and val <= 6:
+			end_quats.append(Basis.from_euler(LANDING_ROTATIONS[val - 1]).get_rotation_quaternion().normalized())
+		else:
+			end_quats.append(start_quats[index])
+	var t := 0.0
+	var duration := 0.14
+	while t < duration and not _skip:
+		t += get_process_delta_time()
+		var alpha := clampf(t / duration, 0.0, 1.0)
+		var smooth := alpha * alpha * (3.0 - 2.0 * alpha)
+		for index in range(2):
+			dice[index].basis = Basis(start_quats[index].slerp(end_quats[index], smooth))
+		await get_tree().process_frame
+	_apply_target_orientations()
 
 func skip() -> void:
 	if not playing or _skip: return

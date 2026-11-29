@@ -3,6 +3,7 @@ extends Node3D
 const Lore := preload("res://Factions.gd")
 const Briefing := preload("res://src/UI/overlays/FactionBriefing.gd")
 const Overlay := preload("res://src/UI/components/MoveOverlay.gd")
+const Advisor := preload("res://src/advisor/MoveAdvisor.gd")
 const SIDEBAR_WIDTH := 288.0
 const Rules := preload("res://ParquesRules.gd")
 const DiceScene := preload("res://DiceThrow.tscn")
@@ -95,6 +96,29 @@ var _last_game_phase := "lobby"
 ## Future clients can set this to their local player's faction (color ID).
 ## -1 uses the opening winner as the shared screen's narrator.
 @export_range(-1, 3) var local_faction_id: int = -1
+var is_multiplayer_mode := false
+var _network_event_queue: Array[Dictionary] = []
+var _processing_network_queue := false
+var _animating_pawn_action := false
+var _has_sync_error := false
+var _network_status_notice := ""
+var _network_members_by_seat: Dictionary = {}
+var _network_opening_scores: Dictionary = {}
+var mp_info_panel: PanelContainer
+var mp_room_label: Label
+var mp_timer_label: Label
+var mp_timer_bar: ProgressBar
+var mp_unlock_btn: Button
+var advisor_panel: PanelContainer
+var advisor_tag_label: Label
+var advisor_reason_label: Label
+var advisor_apply_btn: Button
+var _advisor_enabled := true
+var _current_recommendation: Dictionary = {}
+var _server_recommendation: Dictionary = {}
+var mp_chat_panel: PanelContainer
+var mp_chat_log: RichTextLabel
+var mp_chat_input: LineEdit
 
 func _ready() -> void:
 	Lore.Manager._ensure_translations()
@@ -120,10 +144,13 @@ func _ready() -> void:
 	
 	var match_config: Node = get_node_or_null("/root/MatchConfig")
 	if match_config and match_config.has_pending_match():
+		is_multiplayer_mode = match_config.is_multiplayer
 		var entries: Array[Dictionary] = match_config.consume_match_players()
 		if is_instance_valid(fast_dice) and match_config.pending_fast_dice:
 			fast_dice.button_pressed = true
 		start_match_with_entries(entries)
+		if is_multiplayer_mode:
+			_setup_multiplayer_connections()
 	else:
 		show_lobby()
 
@@ -131,6 +158,8 @@ func _process(delta: float) -> void:
 	_clock += delta
 	if is_instance_valid(command_dock) and is_instance_valid(setup_overlay) and is_instance_valid(dice_overlay):
 		command_dock.visible = not setup_overlay.visible and not dice_overlay.visible and not _briefing_open() and not _options_menu_open() and game.phase != "game_over"
+	if is_multiplayer_mode:
+		_update_multiplayer_hud_timer()
 	if is_instance_valid(faction_card):
 		_refresh_guidance()
 		faction_portrait.speaking = faction_card.is_visible_in_tree() and comms_reveal.revealing
@@ -179,6 +208,7 @@ func _build_ui() -> void:
 	ui.add_child(side)
 
 	faction_card = side.find_child("FactionContact", true, false) as PanelContainer
+	_build_multiplayer_hud_banner(side)
 	faction_portrait = side.find_child("FactionPortrait", true, false) as Control
 	faction_heading = side.find_child("FactionHeading", true, false) as Label
 	faction_speaker = side.find_child("FactionSpeaker", true, false) as Label
@@ -204,7 +234,8 @@ func _build_ui() -> void:
 	roll_button = side.find_child("RollDice", true, false) as Button
 	roll_button.pressed.connect(_roll_clicked)
 	lobby_button = side.find_child("LobbyButton", true, false) as Button
-	lobby_button.pressed.connect(show_lobby)
+	lobby_button.pressed.connect(_on_lobby_button_pressed)
+	_build_advisor_card(side)
 
 	pawn_buttons = side.find_child("PawnButtons", true, false) as GridContainer
 	choices = side.find_child("Choices", true, false) as VBoxContainer
@@ -226,12 +257,15 @@ func _build_ui() -> void:
 	menu.add_check_item(tr("MENU_MUTE_SOUND"), 5)
 	menu.add_item(tr("MENU_AUDIO_SETTINGS"), 6)
 	menu.add_item("Opciones Generales", 7)
+	menu.add_check_item("Asesor táctico (IA)", 8)
 	menu.set_item_checked(menu.get_item_index(5), not audio.enabled)
+	menu.set_item_checked(menu.get_item_index(8), _advisor_enabled)
 	menu.id_pressed.connect(_menu_action)
 
 	var history_panel := side.find_child("HistoryPanel", true, false) as PanelContainer
 	history_label = side.find_child("HistoryLabel", true, false) as Label
 	history_panel.hide()
+	_build_multiplayer_chat_panel(side)
 
 	cell_info = _label(ui, "", 14, Color("e0f5fc"))
 	cell_info.anchor_top = 1
@@ -452,6 +486,16 @@ func _dice_settled(values: Array[int]) -> void:
 func _roll_clicked() -> void:
 	if _busy or _briefing_open() or _sound_settings_open() or game.phase not in ["opening", "await_roll"]:
 		return
+	if is_multiplayer_mode:
+		if not _is_my_turn():
+			return
+		_busy = true
+		_clear_highlights()
+		_refresh()
+		var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		if nm:
+			nm.roll_dice()
+		return
 	guide.complete("opening" if game.phase == "opening" else "jail" if _all_jailed() else "roll")
 	_busy = true
 	_clear_highlights()
@@ -484,6 +528,19 @@ func _on_game_changed() -> void:
 		if game.phase != "opening": audio.play("turn")
 	if _selected >= 0 and game.pawns[game.current_player][_selected] == Rules.FINISHED:
 		_selected = -1
+	# Autoseleccionar cuando solo una ficha tiene jugadas legales o cuando todas son salida de cárcel con pares
+	if game.phase == "move" and _selected < 0 and (not is_multiplayer_mode or _is_my_turn()):
+		var movable_now := _movable_pawns()
+		if movable_now.size() == 1:
+			_selected = movable_now[0]
+		elif not movable_now.is_empty():
+			var all_release: bool = true
+			for mv in game.legal_moves():
+				if str(mv.get("kind", "")) != "release":
+					all_release = false
+					break
+			if all_release:
+				_selected = movable_now[0]
 	_refresh()
 	if game.phase == "bonus": _react("bonus", int(game.players[game.current_player].color))
 	if opening_finished and _host_faction < 0:
@@ -496,19 +553,41 @@ func _on_game_changed() -> void:
 			if local_faction_id >= 0 and int(player.color) == local_faction_id:
 				_host_player_name = str(player.name)
 		_show_faction_contact()
-		faction_briefing.present(_host_faction, _host_player_name, _opening_player_name, _host_opens_match)
+		if not is_multiplayer_mode:
+			faction_briefing.present(_host_faction, _host_player_name, _opening_player_name, _host_opens_match)
 		_refresh()
 
 func _refresh() -> void:
 	if game.phase == "lobby":
 		return
+	if is_instance_valid(mp_info_panel):
+		mp_info_panel.visible = is_multiplayer_mode
+	if is_instance_valid(mp_chat_panel):
+		mp_chat_panel.visible = is_multiplayer_mode
+	if is_instance_valid(lobby_button):
+		lobby_button.visible = not is_multiplayer_mode
+	if is_multiplayer_mode and is_instance_valid(history_label):
+		history_label.get_parent().visible = not _log.is_empty() or _details_open
 	var player: Dictionary = game.players[game.current_player]
 	var color: Color = board.player_colors[int(player.color)]
-	turn_title.text = "%s%s" % [player.name, " · command roll" if game.phase == "opening" else ""]
+	var my_seat: int = -1
+	if is_multiplayer_mode:
+		var nm_ref := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		if nm_ref:
+			my_seat = nm_ref.get_my_seat()
+	var turn_suffix: String = " (TÚ)" if (is_multiplayer_mode and game.current_player == my_seat) else ""
+	turn_title.text = "%s%s%s" % [player.name, turn_suffix, " · orden inicial" if game.phase == "opening" else ""]
 	turn_title.add_theme_color_override("font_color", color)
 	_update_instruction()
-	roll_button.disabled = _busy or _briefing_open() or game.phase not in ["opening", "await_roll"]
-	roll_button.text = tr("UI_ROLL_FIRST") if game.phase == "opening" else (tr("UI_ROLL_DOUBLES") if _all_jailed() else tr("UI_ROLL_DICE"))
+	var can_roll := not _busy and not _briefing_open() and game.phase in ["opening", "await_roll"]
+	if is_multiplayer_mode and not _is_my_turn():
+		can_roll = false
+	roll_button.disabled = not can_roll
+	if is_multiplayer_mode and not _is_my_turn():
+		var active_name: String = str(player.name)
+		roll_button.text = "TURNO DE %s" % active_name.to_upper()
+	else:
+		roll_button.text = tr("UI_ROLL_FIRST") if game.phase == "opening" else (tr("UI_ROLL_DOUBLES") if _all_jailed() else tr("UI_ROLL_DICE"))
 	lobby_button.disabled = _busy or _briefing_open()
 	for index in range(2):
 		dice_labels[index].display(int(game.last_roll[index]) if game.last_roll.size() == 2 else 0, game.dice_remaining[index] or game.phase == "opening", color)
@@ -517,11 +596,20 @@ func _refresh() -> void:
 	for index in range(game.players.size()):
 		var entry: Dictionary = game.players[index]
 		var profile := Lore.profile(int(entry.color))
+		var is_local_row: bool = is_multiplayer_mode and (index == my_seat)
+		var row_holder: Control
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
-		roster.add_child(row)
+		if is_local_row:
+			var highlight_box := PanelContainer.new()
+			highlight_box.add_theme_stylebox_override("panel", _style(Color(0.06, 0.14, 0.2, 0.72), Color(profile.color, 0.55)))
+			highlight_box.add_child(row)
+			row_holder = highlight_box
+		else:
+			row_holder = row
+		roster.add_child(row_holder)
 		var turn_marker := ColorRect.new()
-		turn_marker.custom_minimum_size = Vector2(3, 38)
+		turn_marker.custom_minimum_size = Vector2(4, 38)
 		turn_marker.color = profile.color if index == game.current_player else Color.TRANSPARENT
 		turn_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(turn_marker)
@@ -538,13 +626,31 @@ func _refresh() -> void:
 		row.add_child(emblem)
 		var details := _vbox(row)
 		details.add_theme_constant_override("separation", 0)
-		var name_label := _label(details, str(entry.name), 15, profile.color)
+		var display_name := str(entry.name)
+		if is_local_row:
+			display_name += " (TÚ)"
+		if is_multiplayer_mode and _network_members_by_seat.has(index):
+			var member_info: Dictionary = _network_members_by_seat[index]
+			if bool(member_info.get("is_bot", false)) and not display_name.begins_with("BOT"):
+				display_name += " · BOT"
+			elif bool(member_info.get("abandoned", false)):
+				display_name += " · AUTO"
+			elif not bool(member_info.get("connected", true)):
+				display_name += " · OFFLINE"
+		if game.phase == "opening":
+			var op_score := _get_opening_score_for_seat(index)
+			if op_score > 0:
+				display_name += " [%d]" % op_score
+		var name_label := _label(details, display_name, 15, profile.color)
 		name_label.clip_text = true
-		name_label.custom_minimum_size.x = 170
-		name_label.tooltip_text = str(entry.name)
+		name_label.custom_minimum_size.x = 160
+		name_label.tooltip_text = display_name
 		_extraction_progress(details, game.finished_count(index), profile.color)
 	_update_faction_message()
-	_sync_pawns()
+	_refresh_mp_unlock_button()
+	_refresh_advisor()
+	if not _animating_pawn_action:
+		_sync_pawns()
 	_rebuild_choices()
 	_rebuild_highlights()
 	if game.phase == "game_over" and not _victory_shown:
@@ -667,30 +773,57 @@ func _all_jailed() -> bool:
 	return true
 
 func _update_instruction() -> void:
-	phase_badge.text = {"opening": "COMMAND ROLL", "await_roll": "POWER THE GATE", "move": "CHOOSE LANDING" if _selected >= 0 else "CHOOSE CREW", "bonus": "EXPRESS EXTRACTION", "game_over": "CREW RECOVERED"}.get(game.phase, "")
+	phase_badge.text = {
+		"opening": "TIRADA INICIAL",
+		"await_roll": "LANZAR DADOS",
+		"move": "ELEGIR DESTINO" if _selected >= 0 else "ELEGIR FICHA",
+		"bonus": "PREMIO · 3 PARES",
+		"game_over": "PARTIDA FINALIZADA"
+	}.get(game.phase, "")
 	status.text = ""
-	if _busy:
-		phase_badge.text = "ROLLING DICE" if dice_stage.playing else "IN TRANSIT"
+	if not _network_status_notice.is_empty():
+		status.text = _network_status_notice
+	elif _busy:
+		phase_badge.text = "LANZANDO DADOS" if dice_stage.playing else "EN MOVIMIENTO"
+		if is_multiplayer_mode and game.players.size() > game.current_player:
+			status.text = "Jugada en curso de %s..." % str(game.players[game.current_player].name)
+	elif is_multiplayer_mode and not _is_my_turn():
+		var active_name: String = str(game.players[game.current_player].name) if game.players.size() > game.current_player else "OTRO"
+		phase_badge.text = "OBSERVANDO TURNO"
+		var action_desc := "lanzando por el primer turno" if game.phase == "opening" else ("eligiendo ficha para meta" if game.phase == "bonus" else ("eligiendo movimiento" if game.phase == "move" else "por lanzar los dados"))
+		status.text = "Turno de %s (%s). Tus controles están bloqueados hasta tu turno." % [active_name, action_desc]
+	elif game.phase == "opening":
+		status.text = "Tu turno: lanza los dados (o pulsa Espacio) para definir quién inicia."
 	elif game.phase == "await_roll" and _all_jailed():
-		status.text = "Pair required · %d tries" % game.jail_attempts
+		status.text = "Saca pares para salir de la cárcel · Intentos restantes: %d" % game.jail_attempts
+	elif game.phase == "await_roll":
+		status.text = "Tu turno: lanza los dados (o pulsa Espacio)."
+	elif game.phase == "bonus":
+		status.text = "¡Tres pares seguidos! Selecciona cualquier ficha pendiente para enviarla a la meta."
 	elif game.phase == "move" and _selected >= 0:
 		if _selected not in _movable_pawns():
-			status.text = "Pair required" if game.pawns[game.current_player][_selected] < 0 else "Exact roll required"
+			status.text = "Se requieren pares para salir" if game.pawns[game.current_player][_selected] < 0 else "Se requiere tirada exacta para coronar"
 		else:
-			status.text = "Crew %d" % (_selected + 1)
+			status.text = "Ficha %d seleccionada · Elige una casilla verde de destino." % (_selected + 1)
+	elif game.phase == "move":
+		status.text = "Selecciona una ficha iluminada para ver sus destinos."
 	status.visible = not status.text.is_empty()
 
 func _rebuild_choices() -> void:
 	_clear_children(choices)
 	_clear_children(pawn_buttons)
-	focus_button.disabled = _selected < 0 or _busy or _briefing_open()
-	if _busy or _briefing_open():
+	var my_active_turn: bool = not _busy and not _briefing_open() and (not is_multiplayer_mode or _is_my_turn())
+	var show_action_controls: bool = my_active_turn and game.phase in ["move", "bonus"]
+	pawn_buttons.visible = show_action_controls or _details_open
+	choices.visible = show_action_controls or _details_open
+	focus_button.disabled = _selected < 0 or not my_active_turn
+	if not my_active_turn:
 		return
 	var movable := _movable_pawns()
 	for pawn in range(4):
 		var progress := int(game.pawns[game.current_player][pawn])
-		var state := "GOAL" if progress == Rules.FINISHED else ("JAIL" if progress < 0 else "READY" if pawn in movable else "ON BOARD")
-		var button := _button(pawn_buttons, "Crew %d · %s" % [pawn + 1, state], _select_pawn.bind(pawn))
+		var state := "META" if progress == Rules.FINISHED else ("CÁRCEL" if progress < 0 else "LISTA" if pawn in movable else "TABLERO")
+		var button := _button(pawn_buttons, "Ficha %d · %s" % [pawn + 1, state], _select_pawn.bind(pawn))
 		button.tooltip_text = str(board.pawn_nodes[int(game.players[game.current_player].color)][pawn].get_meta("callsign"))
 		button.name = "Pawn%d" % (pawn + 1)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -699,13 +832,24 @@ func _rebuild_choices() -> void:
 			button.add_theme_stylebox_override("normal", _style(Color("35402b"), Color("fff3a6")))
 		elif pawn in movable:
 			button.add_theme_stylebox_override("normal", _style(Color("16433c"), Color("9effb1")))
+	if game.phase == "bonus":
+		for pawn in movable:
+			var b_btn := _button(choices, "Coronar Ficha %d en Meta" % (pawn + 1), _execute_bonus.bind(pawn))
+			b_btn.add_theme_color_override("font_color", Color("ffe875"))
+			b_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		return
 	if _selected < 0:
 		return
 	for move in game.legal_moves():
-		if move.pawn != _selected:
+		if int(move.pawn) != _selected:
 			continue
-		var destination := _destination_name(move.target)
-		var text := "Release to " + destination if move.kind == "release" else "%s: +%d to %s" % ["Both" if move.mask == 3 else "D%d" % (1 if move.mask == 1 else 2), move.steps, destination]
+		var destination := _destination_name(int(move.target))
+		var text: String = ""
+		if str(move.kind) == "release":
+			text = "Liberar Ficha %d a %s" % [_selected + 1, destination]
+		else:
+			var die_label: String = "Ambos dados" if int(move.mask) == 3 else ("Dado %d" % (1 if int(move.mask) == 1 else 2))
+			text = "%s (+%d) hacia %s" % [die_label, int(move.steps), destination]
 		var button := _button(choices, text, _execute_move.bind(move))
 		button.add_theme_color_override("font_color", Color("b9ff75"))
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -713,19 +857,30 @@ func _rebuild_choices() -> void:
 
 func _destination_name(progress: int) -> String:
 	if progress == Rules.GOAL:
-		return "GOAL"
+		return "META"
+	if progress == 0:
+		return "Salida (%d)" % (game.circuit_index(game.current_player, 0) + 1)
 	if progress > Rules.TRACK_STEPS:
-		return "Home %d" % (progress - Rules.TRACK_STEPS)
-	return "Cell %d" % (game.circuit_index(game.current_player, progress) + 1)
+		return "Llegada %d" % (progress - Rules.TRACK_STEPS)
+	return "Casilla %d" % (game.circuit_index(game.current_player, progress) + 1)
 
 func _select_pawn(pawn: int) -> void:
-	if _busy or _briefing_open() or _sound_settings_open() or pawn < 0 or pawn > 3 or game.phase not in ["await_roll", "move", "bonus", "opening"]:
+	if _busy or _briefing_open() or _sound_settings_open() or (is_multiplayer_mode and not _is_my_turn()) or pawn < 0 or pawn > 3 or game.phase not in ["await_roll", "move", "bonus", "opening"]:
 		return
 	if game.pawns[game.current_player][pawn] == Rules.FINISHED:
 		return
 	if game.phase == "bonus":
 		_execute_bonus(pawn)
 		return
+	# Si el jugador hace clic sobre una ficha en cárcel ya seleccionada con jugada única de salida, liberarla directo
+	if game.phase == "move" and _selected == pawn:
+		var pawn_moves: Array[Dictionary] = []
+		for mv in game.legal_moves():
+			if int(mv.pawn) == pawn:
+				pawn_moves.append(mv)
+		if pawn_moves.size() == 1 and str(pawn_moves[0].get("kind", "")) == "release":
+			_execute_move(pawn_moves[0])
+			return
 	audio.play("select")
 	board.pawn_nodes[int(game.players[game.current_player].color)][pawn].acknowledge()
 	_selected = pawn
@@ -777,6 +932,12 @@ func _rebuild_highlights() -> void:
 		return
 	var team := int(game.players[game.current_player].color)
 	var movable := _movable_pawns()
+	# En multijugador, fuera de tu turno no se muestran botones interactivos sobre fichas ajenas
+	if is_multiplayer_mode and not _is_my_turn():
+		for pawn in movable:
+			var pos := _pawn_position(game.current_player, pawn)
+			_marker(pos, board.player_colors[team], 0.44)
+		return
 	var pins: Array[Dictionary] = []
 	for pawn in range(4):
 		if game.pawns[game.current_player][pawn] == Rules.FINISHED:
@@ -785,7 +946,7 @@ func _rebuild_highlights() -> void:
 		var selected := pawn == _selected
 		var color := Color("fff3a6") if selected else Color("79ffff") if can_move else Color("7a93ab")
 		var pos := _pawn_position(game.current_player, pawn)
-		pins.append({"id": "pawn_%d" % pawn, "kind": "pawn", "text": str(pawn + 1), "color": color, "world": board.to_global(pos + Vector3(0, 0.65, 0)), "tooltip": "%s · Crew %d · %s" % [board.pawn_nodes[team][pawn].get_meta("callsign"), pawn + 1, "ready to move" if can_move else "click to inspect"]})
+		pins.append({"id": "pawn_%d" % pawn, "kind": "pawn", "text": str(pawn + 1), "color": color, "world": board.to_global(pos + Vector3(0, 0.65, 0)), "tooltip": "%s · Ficha %d · %s" % [board.pawn_nodes[team][pawn].get_meta("callsign"), pawn + 1, "lista para mover" if can_move else "inspeccionar"]})
 		if can_move or selected:
 			_marker(pos, color, 0.46)
 			for child in board.pawn_nodes[team][pawn].find_children("*", "MeshInstance3D", true, false):
@@ -799,8 +960,12 @@ func _rebuild_highlights() -> void:
 			if move.pawn != _selected:
 				continue
 			var pos := _position_for_progress(game.current_player, _selected, move.target)
-			_marker(pos, Color("b9ff75"), 0.47)
-			pins.append({"id": "move_%d" % index, "kind": "move", "text": "LAUNCH" if move.kind == "release" else "+%d" % move.steps, "color": Color("b9ff75"), "world": board.to_global(pos), "tooltip": _destination_name(move.target)})
+			var is_rec: bool = _advisor_enabled and not _current_recommendation.is_empty() and int(_current_recommendation.get("pawn", -1)) == int(move.pawn) and int(_current_recommendation.get("mask", -1)) == int(move.mask)
+			var pin_col: Color = Color("ffe875") if is_rec else Color("b9ff75")
+			_marker(pos, pin_col, 0.50 if is_rec else 0.47)
+			var base_txt: String = tr("UI_EXIT_PAWN") if move.kind == "release" else "+%d" % int(move.steps)
+			var tip_txt: String = _destination_name(int(move.target)) + (" · Jugada recomendada" if is_rec else "")
+			pins.append({"id": "move_%d" % index, "kind": "move", "text": base_txt, "color": pin_col, "world": board.to_global(pos), "tooltip": tip_txt})
 			max_steps = maxi(max_steps, move.steps)
 		if max_steps > 0:
 			var start := int(game.pawns[game.current_player][_selected])
@@ -859,6 +1024,16 @@ func _execute_move(move: Dictionary) -> void:
 			valid = true
 	if not valid:
 		return
+	if is_multiplayer_mode:
+		if not _is_my_turn():
+			return
+		_busy = true
+		_clear_highlights()
+		_refresh()
+		var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		if nm:
+			nm.move_pawn(int(move.pawn), int(move.mask))
+		return
 	_busy = true
 	_clear_highlights()
 	_refresh()
@@ -870,6 +1045,7 @@ func _execute_move(move: Dictionary) -> void:
 	audio.play("launch" if move.kind == "release" else "travel", team)
 	effects.follow(node, color)
 	effects.burst(node.position, color)
+	_animating_pawn_action = true
 	if node.has_method("move_release_to"):
 		if move.kind == "release":
 			var destination := _position_for_progress(player, move.pawn, 0)
@@ -900,6 +1076,7 @@ func _execute_move(move: Dictionary) -> void:
 		await tween.finished
 		node.moving = false
 		node.play_arrival()
+	_animating_pawn_action = false
 	audio.play("finish" if int(move.target) == Rules.FINISHED else "land")
 	effects.stop(node)
 	effects.burst(node.position, color)
@@ -931,12 +1108,22 @@ func _execute_move(move: Dictionary) -> void:
 func _execute_bonus(pawn: int) -> void:
 	if _busy or _briefing_open() or _sound_settings_open() or game.phase != "bonus":
 		return
+	if is_multiplayer_mode:
+		if not _is_my_turn():
+			return
+		_busy = true
+		_refresh()
+		var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		if nm:
+			nm.claim_bonus(pawn)
+		return
 	_busy = true
 	_refresh()
 	_kill_pawn_tweens()
 	var team := int(game.players[game.current_player].color)
 	var node: Node3D = board.pawn_nodes[team][pawn]
 	audio.play("launch", team)
+	_animating_pawn_action = true
 	if node.has_method("move_bonus_to"):
 		await node.move_bonus_to(Vector3(0, 0.6, 0))
 	else:
@@ -945,6 +1132,7 @@ func _execute_bonus(pawn: int) -> void:
 		tween.tween_property(node, "position", Vector3(0, 3, 0), 0.6).set_trans(Tween.TRANS_SINE)
 		tween.tween_property(node, "position", Vector3(0, 0.6, 0), 0.3)
 		await tween.finished
+	_animating_pawn_action = false
 	effects.burst(Vector3(0, .5, 0), board.player_colors[team])
 	audio.play("finish")
 	guide.complete("bonus")
@@ -954,8 +1142,644 @@ func _execute_bonus(pawn: int) -> void:
 	_busy = false
 	_refresh()
 
+# ==============================================================================
+# INTEGRACIÓN MULTIJUGADOR (NetworkManager)
+# ==============================================================================
+
+func _exit_tree() -> void:
+	_disconnect_multiplayer_connections()
+
+func _build_advisor_card(side: PanelContainer) -> void:
+	var content := side.find_child("Content", true, false) as VBoxContainer
+	if not content:
+		return
+	advisor_panel = PanelContainer.new()
+	advisor_panel.name = "TacticalAdvisor"
+	advisor_panel.add_theme_stylebox_override("panel", _style(Color(0.04, 0.11, 0.14, 0.94), Color(0.45, 0.95, 0.68, 0.72)))
+	advisor_panel.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	advisor_panel.add_child(box)
+	advisor_tag_label = _label(box, "ASESOR TÁCTICO · RECOMENDACIÓN", 12, Color("9effb1"))
+	advisor_reason_label = _label(box, "", 13, Color("e4f4fa"))
+	advisor_reason_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	advisor_apply_btn = _button(box, "Aplicar jugada recomendada", _apply_recommended_action)
+	advisor_apply_btn.add_theme_font_size_override("font_size", 13)
+	advisor_apply_btn.custom_minimum_size = Vector2(0, 32)
+	content.add_child(advisor_panel)
+	var actions_idx := actions.get_index() if is_instance_valid(actions) else content.get_child_count() - 1
+	content.move_child(advisor_panel, actions_idx + 1)
+
+func _refresh_advisor() -> void:
+	_current_recommendation.clear()
+	if not is_instance_valid(advisor_panel):
+		return
+	var can_advise: bool = _advisor_enabled and not _busy and not _briefing_open() and game.phase in ["move", "bonus"] and (not is_multiplayer_mode or _is_my_turn())
+	if not can_advise:
+		advisor_panel.visible = false
+		return
+	if is_multiplayer_mode and not _server_recommendation.is_empty() and str(_server_recommendation.get("phase", "")) == game.phase:
+		_current_recommendation = _server_recommendation.duplicate(true)
+	else:
+		_current_recommendation = Advisor.recommend_action(game)
+	if _current_recommendation.is_empty():
+		advisor_panel.visible = false
+		return
+	var tag := str(_current_recommendation.get("tag", "JUGADA"))
+	var reason := str(_current_recommendation.get("reason", ""))
+	var pawn_num := int(_current_recommendation.get("pawn", 0)) + 1
+	var steps := int(_current_recommendation.get("steps", 0))
+	advisor_tag_label.text = "ASESOR TÁCTICO · %s" % tag
+	advisor_reason_label.text = reason
+	if game.phase == "bonus":
+		advisor_apply_btn.text = "Coronar Ficha %d (Recomendado)" % pawn_num
+	elif str(_current_recommendation.get("kind", "")) == "release":
+		advisor_apply_btn.text = "Liberar Ficha %d (Recomendado)" % pawn_num
+	else:
+		advisor_apply_btn.text = "Mover Ficha %d (+%d pasos)" % [pawn_num, steps]
+	advisor_panel.visible = true
+
+func _apply_recommended_action() -> void:
+	if _current_recommendation.is_empty() or _busy:
+		return
+	var rec_pawn := int(_current_recommendation.get("pawn", -1))
+	if game.phase == "bonus" and rec_pawn >= 0:
+		_execute_bonus(rec_pawn)
+		return
+	if game.phase == "move":
+		var rec_mask := int(_current_recommendation.get("mask", -1))
+		for mv in game.legal_moves():
+			if int(mv.pawn) == rec_pawn and int(mv.mask) == rec_mask:
+				_selected = rec_pawn
+				_execute_move(mv)
+				return
+
+func _build_multiplayer_chat_panel(side: PanelContainer) -> void:
+	var content := side.find_child("Content", true, false) as VBoxContainer
+	if not content:
+		return
+	mp_chat_panel = PanelContainer.new()
+	mp_chat_panel.name = "MatchCommsPanel"
+	mp_chat_panel.add_theme_stylebox_override("panel", _style(Color(0.025, 0.055, 0.085, 0.9), Color(0.2, 0.4, 0.5, 0.6)))
+	mp_chat_panel.visible = false
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 5)
+	mp_chat_panel.add_child(vbox)
+	_label(vbox, "COMUNICACIÓN · SALA Y BOTS", 11, Color("7ee8f2"))
+	mp_chat_log = RichTextLabel.new()
+	mp_chat_log.bbcode_enabled = true
+	mp_chat_log.scroll_following = true
+	mp_chat_log.custom_minimum_size = Vector2(0, 74)
+	mp_chat_log.add_theme_font_size_override("normal_font_size", 12)
+	mp_chat_log.text = "[color=#789bb0]Canal abierto con jugadores y Bots.[/color]"
+	vbox.add_child(mp_chat_log)
+	var quick_row := HBoxContainer.new()
+	quick_row.add_theme_constant_override("separation", 4)
+	vbox.add_child(quick_row)
+	for preset in ["¡Hola!", "¡Buena!", "¿Cómo vas?"]:
+		var qb := _button(quick_row, preset, func(): _send_match_chat_text(preset))
+		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		qb.add_theme_font_size_override("font_size", 11)
+		qb.custom_minimum_size = Vector2(0, 26)
+	var input_row := HBoxContainer.new()
+	input_row.add_theme_constant_override("separation", 5)
+	vbox.add_child(input_row)
+	mp_chat_input = LineEdit.new()
+	mp_chat_input.placeholder_text = "Escribe a la sala..."
+	mp_chat_input.max_length = 140
+	mp_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_chat_input.custom_minimum_size = Vector2(0, 30)
+	mp_chat_input.add_theme_font_size_override("font_size", 12)
+	mp_chat_input.text_submitted.connect(func(_t: String): _send_match_chat_from_input())
+	input_row.add_child(mp_chat_input)
+	var send_btn := _button(input_row, "Enviar", _send_match_chat_from_input)
+	send_btn.add_theme_font_size_override("font_size", 12)
+	send_btn.custom_minimum_size = Vector2(58, 30)
+	content.add_child(mp_chat_panel)
+
+func _send_match_chat_from_input() -> void:
+	if not is_instance_valid(mp_chat_input):
+		return
+	var txt := mp_chat_input.text.strip_edges()
+	if txt.is_empty():
+		return
+	mp_chat_input.text = ""
+	mp_chat_input.release_focus()
+	_send_match_chat_text(txt)
+
+func _send_match_chat_text(txt: String) -> void:
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm and nm.has_active_room():
+		nm.send_chat(txt)
+
+func _on_network_chat_received(entry: Dictionary) -> void:
+	if not is_instance_valid(mp_chat_log):
+		return
+	var hex_colors := ["#ff6378", "#57eba8", "#6aa8ff", "#ffd466"]
+	var c_idx := clampi(int(entry.get("color", 0)), 0, 3)
+	var sender := str(entry.get("sender_name", "Jugador")).replace("[", "(").replace("]", ")")
+	var body := str(entry.get("text", "")).replace("[", "(").replace("]", ")")
+	if mp_chat_log.get_parsed_text().begins_with("Canal abierto"):
+		mp_chat_log.clear()
+	mp_chat_log.append_text("[color=%s][b]%s:[/b][/color] %s\n" % [hex_colors[c_idx], sender, body])
+
+func _build_multiplayer_hud_banner(side: PanelContainer) -> void:
+	var content := side.find_child("Content", true, false) as VBoxContainer
+	if not content:
+		return
+	mp_info_panel = PanelContainer.new()
+	mp_info_panel.name = "MultiplayerInfo"
+	mp_info_panel.add_theme_stylebox_override("panel", _style(Color(0.03, 0.075, 0.11, 0.92), Color(0.24, 0.55, 0.65, 0.7)))
+	mp_info_panel.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 5)
+	mp_info_panel.add_child(box)
+	mp_room_label = _label(box, "SALA -----  ·  ONLINE", 12, Color("7ee8f2"))
+	mp_timer_label = _label(box, "Tiempo de turno: 60s", 13, Color("dcebf4"))
+	mp_timer_bar = ProgressBar.new()
+	mp_timer_bar.show_percentage = false
+	mp_timer_bar.custom_minimum_size = Vector2(0, 6)
+	mp_timer_bar.min_value = 0.0
+	mp_timer_bar.max_value = 60.0
+	mp_timer_bar.value = 60.0
+	var bg_bar := StyleBoxFlat.new()
+	bg_bar.bg_color = Color(0.08, 0.15, 0.22, 0.9)
+	bg_bar.set_corner_radius_all(3)
+	var fill_bar := StyleBoxFlat.new()
+	fill_bar.bg_color = Color(0.32, 0.88, 0.92, 1.0)
+	fill_bar.set_corner_radius_all(3)
+	mp_timer_bar.add_theme_stylebox_override("background", bg_bar)
+	mp_timer_bar.add_theme_stylebox_override("fill", fill_bar)
+	box.add_child(mp_timer_bar)
+	mp_unlock_btn = _button(box, "Retomar control / Sincronizar", _on_mp_unlock_pressed)
+	mp_unlock_btn.add_theme_font_size_override("font_size", 12)
+	mp_unlock_btn.add_theme_color_override("font_color", Color("b9ffcf"))
+	mp_unlock_btn.custom_minimum_size = Vector2(0, 28)
+	mp_unlock_btn.visible = false
+	content.add_child(mp_info_panel)
+	content.move_child(mp_info_panel, 2)
+
+func _refresh_mp_unlock_button() -> void:
+	if not is_instance_valid(mp_unlock_btn):
+		return
+	if not is_multiplayer_mode or game.phase in ["lobby", "game_over"]:
+		mp_unlock_btn.visible = false
+		return
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm:
+		mp_unlock_btn.visible = false
+		return
+	var my_seat: int = nm.get_my_seat()
+	var seat_abandoned: bool = false
+	if my_seat >= 0 and _network_members_by_seat.has(my_seat):
+		var m_info: Dictionary = _network_members_by_seat[my_seat]
+		seat_abandoned = bool(m_info.get("abandoned", false)) or not bool(m_info.get("connected", true))
+	var need_unlock: bool = not nm.is_connected or not nm.has_active_room() or my_seat < 0 or seat_abandoned or _has_sync_error
+	mp_unlock_btn.visible = need_unlock
+	if need_unlock:
+		if not nm.is_connected:
+			mp_unlock_btn.text = "Reconectar ahora"
+		elif not nm.has_active_room() or my_seat < 0 or seat_abandoned:
+			mp_unlock_btn.text = "Retomar control de mi turno"
+		else:
+			mp_unlock_btn.text = "Sincronizar tablero"
+
+func _on_mp_unlock_pressed() -> void:
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm:
+		return
+	_has_sync_error = false
+	if not _processing_network_queue:
+		_busy = false
+	_network_status_notice = "Sincronizando estado de la partida..."
+	if not nm.is_connected:
+		var target_url: String = nm.saved_server_url if not nm.saved_server_url.is_empty() else nm.DEFAULT_SERVER_URL
+		nm.connect_to_server(target_url)
+	elif nm.has_active_room() and nm.get_my_seat() >= 0:
+		nm.request_sync()
+	else:
+		var code: String = nm.get_room_code() if not nm.get_room_code().is_empty() else nm.get_saved_last_room_code()
+		var p_name: String = nm.get_saved_player_name() if not nm.get_saved_player_name().is_empty() else "Jugador 1"
+		if not code.is_empty():
+			nm.reclaim_seat(code, p_name)
+	_refresh()
+
+func _update_multiplayer_hud_timer() -> void:
+	if not is_instance_valid(mp_info_panel) or not mp_info_panel.visible:
+		return
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm:
+		return
+	var code: String = nm.get_room_code()
+	var net_state: String = "ONLINE"
+	if not nm.is_connected:
+		net_state = "RECONECTANDO..."
+	elif nm.latency_ms >= 0:
+		net_state = "ONLINE · %d ms" % nm.latency_ms
+	mp_room_label.text = "SALA %s  ·  %s" % [code if not code.is_empty() else "-----", net_state]
+	var rem: float = nm.get_turn_remaining_seconds()
+	var total: float = float(nm.game_state.get("turn_timeout", 60.0)) if not nm.game_state.is_empty() else 60.0
+	if rem < 0.0 or game.phase in ["lobby", "game_over"]:
+		mp_timer_label.text = "Partida finalizada" if game.phase == "game_over" else "Sincronizando turno..."
+		mp_timer_bar.visible = false
+		return
+	mp_timer_bar.visible = true
+	mp_timer_bar.max_value = maxf(1.0, total)
+	mp_timer_bar.value = clampf(rem, 0.0, mp_timer_bar.max_value)
+	var secs_int: int = int(ceil(rem))
+	var urgent: bool = secs_int <= 10
+	var warn: bool = secs_int <= 20
+	var bar_col: Color = Color("ff5c6a") if urgent else (Color("ffcc52") if warn else Color("52e0eb"))
+	var fill_style := mp_timer_bar.get_theme_stylebox("fill") as StyleBoxFlat
+	if fill_style:
+		fill_style.bg_color = bar_col
+	mp_timer_label.add_theme_color_override("font_color", bar_col if warn else Color("dcebf4"))
+	mp_timer_label.text = "%s: %ds" % ["Tu tiempo restante" if _is_my_turn() else "Tiempo del turno", secs_int]
+
+func _get_opening_score_for_seat(seat: int) -> int:
+	if is_multiplayer_mode and _network_opening_scores.has(str(seat)):
+		return int(_network_opening_scores[str(seat)])
+	if game._opening_scores.has(seat):
+		return int(game._opening_scores[seat])
+	return 0
+
+func _setup_multiplayer_connections() -> void:
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm:
+		return
+	if not nm.game_state_updated.is_connected(_on_network_game_state_updated):
+		nm.game_state_updated.connect(_on_network_game_state_updated)
+	if not nm.room_state_updated.is_connected(_on_network_room_state_updated):
+		nm.room_state_updated.connect(_on_network_room_state_updated)
+	if not nm.error_received.is_connected(_on_network_error_received):
+		nm.error_received.connect(_on_network_error_received)
+	if not nm.disconnected_from_server.is_connected(_on_network_disconnected):
+		nm.disconnected_from_server.connect(_on_network_disconnected)
+	if not nm.reconnecting.is_connected(_on_network_reconnecting):
+		nm.reconnecting.connect(_on_network_reconnecting)
+	if not nm.connected_to_server.is_connected(_on_network_reconnected):
+		nm.connected_to_server.connect(_on_network_reconnected)
+	if not nm.left_room.is_connected(_on_network_left_room):
+		nm.left_room.connect(_on_network_left_room)
+	if not nm.chat_received.is_connected(_on_network_chat_received):
+		nm.chat_received.connect(_on_network_chat_received)
+	if is_instance_valid(mp_chat_log) and not nm.chat_history.is_empty():
+		mp_chat_log.clear()
+		for entry in nm.chat_history:
+			_on_network_chat_received(entry)
+	_cache_room_members(nm.current_room)
+	var seat: int = nm.get_my_seat()
+	if seat >= 0 and seat < game.players.size():
+		local_faction_id = int(game.players[seat].color)
+	if not nm.game_state.is_empty():
+		_sync_state_from_server(nm.game_state)
+	_refresh()
+
+func _disconnect_multiplayer_connections() -> void:
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm:
+		return
+	if nm.game_state_updated.is_connected(_on_network_game_state_updated):
+		nm.game_state_updated.disconnect(_on_network_game_state_updated)
+	if nm.room_state_updated.is_connected(_on_network_room_state_updated):
+		nm.room_state_updated.disconnect(_on_network_room_state_updated)
+	if nm.error_received.is_connected(_on_network_error_received):
+		nm.error_received.disconnect(_on_network_error_received)
+	if nm.disconnected_from_server.is_connected(_on_network_disconnected):
+		nm.disconnected_from_server.disconnect(_on_network_disconnected)
+	if nm.reconnecting.is_connected(_on_network_reconnecting):
+		nm.reconnecting.disconnect(_on_network_reconnecting)
+	if nm.connected_to_server.is_connected(_on_network_reconnected):
+		nm.connected_to_server.disconnect(_on_network_reconnected)
+	if nm.left_room.is_connected(_on_network_left_room):
+		nm.left_room.disconnect(_on_network_left_room)
+	if nm.chat_received.is_connected(_on_network_chat_received):
+		nm.chat_received.disconnect(_on_network_chat_received)
+
+func _cache_room_members(room: Dictionary) -> void:
+	_network_members_by_seat.clear()
+	if room.is_empty():
+		return
+	for m in room.get("members", []):
+		if m is Dictionary and m.get("seat", null) != null:
+			_network_members_by_seat[int(m["seat"])] = m
+
+func _on_lobby_button_pressed() -> void:
+	if is_multiplayer_mode:
+		var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		_disconnect_multiplayer_connections()
+		if nm and nm.has_active_room():
+			nm.leave_room()
+			nm.clear_local_room_state()
+		get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")
+		return
+	show_lobby()
+
+func _is_my_turn() -> bool:
+	if not is_multiplayer_mode:
+		return true
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if not nm or not nm.is_connected:
+		return false
+	var my_seat: int = nm.get_my_seat()
+	if my_seat < 0:
+		return false
+	if _network_members_by_seat.has(my_seat):
+		var m_info: Dictionary = _network_members_by_seat[my_seat]
+		if bool(m_info.get("abandoned", false)):
+			return false
+	return game.current_player == my_seat
+
+func _on_network_room_state_updated(room: Dictionary, _you: Dictionary) -> void:
+	_cache_room_members(room)
+	if str(room.get("status", "")) == "lobby":
+		_disconnect_multiplayer_connections()
+		get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")
+		return
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm:
+		var seat: int = nm.get_my_seat()
+		if seat >= 0 and seat < game.players.size():
+			local_faction_id = int(game.players[seat].color)
+			if _network_members_by_seat.has(seat):
+				var m_info: Dictionary = _network_members_by_seat[seat]
+				if not bool(m_info.get("abandoned", false)) and bool(m_info.get("connected", true)):
+					if _network_status_notice.begins_with("Sincronizando") or _network_status_notice.begins_with("Conexión"):
+						_network_status_notice = ""
+	if not _processing_network_queue:
+		_busy = false
+	_refresh()
+
+func _on_network_left_room() -> void:
+	_disconnect_multiplayer_connections()
+	get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")
+
+func _on_network_error_received(code: String, message: String) -> void:
+	_network_status_notice = "Error [%s]: %s" % [code, message]
+	if code in ["wrong_phase", "not_your_turn", "illegal_move", "not_in_room"]:
+		_has_sync_error = true
+	if not _processing_network_queue:
+		_busy = false
+	_refresh()
+
+func _on_network_disconnected() -> void:
+	_network_status_notice = "Conexión perdida. Reconectando automáticamente..."
+	if not _processing_network_queue:
+		_busy = false
+	_refresh()
+
+func _on_network_reconnecting(attempt: int, max_attempts: int) -> void:
+	_network_status_notice = "Reconectando con el servidor (%d/%d)..." % [attempt, max_attempts]
+	_refresh()
+
+func _on_network_reconnected() -> void:
+	_network_status_notice = ""
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm and not nm.is_resuming():
+		if nm.has_active_room():
+			nm.request_sync()
+		elif not nm.get_saved_last_room_code().is_empty():
+			var p_name: String = nm.get_saved_player_name() if not nm.get_saved_player_name().is_empty() else "Jugador 1"
+			nm.reclaim_seat(nm.get_saved_last_room_code(), p_name)
+	_refresh()
+
+func _on_network_game_state_updated(state: Dictionary, event: Dictionary) -> void:
+	_has_sync_error = false
+	var ev_type: String = str(event.get("type", ""))
+	if not ev_type.is_empty() or _network_status_notice.begins_with("Sincronizando") or _network_status_notice.begins_with("Error [wrong_phase]"):
+		_network_status_notice = ""
+	_network_event_queue.append({
+		"state": state.duplicate(true),
+		"event": event.duplicate(true)
+	})
+	if not _processing_network_queue:
+		_drain_network_queue()
+
+func _drain_network_queue() -> void:
+	if _processing_network_queue:
+		return
+	_processing_network_queue = true
+	while not _network_event_queue.is_empty():
+		var item: Dictionary = _network_event_queue.pop_front()
+		var state: Dictionary = item.get("state", {})
+		var event: Dictionary = item.get("event", {})
+		var event_type: String = str(event.get("type", ""))
+		match event_type:
+			"rolled":
+				await _handle_network_rolled(event, state)
+			"moved":
+				await _handle_network_moved(event, state)
+			"bonus":
+				await _handle_network_bonus(event, state)
+			_:
+				_sync_state_from_server(state)
+				_refresh()
+	_processing_network_queue = false
+	_busy = false
+	_refresh()
+
+func _handle_network_rolled(event: Dictionary, state: Dictionary) -> void:
+	_busy = true
+	_clear_highlights()
+	_refresh()
+	var seat: int = int(event.get("seat", 0))
+	var dice: Array = event.get("dice", [1, 1])
+	var a: int = int(dice[0]) if dice.size() >= 1 else 1
+	var b: int = int(dice[1]) if dice.size() >= 2 else 1
+	var is_auto: bool = bool(event.get("auto", false))
+	var reason: String = str(event.get("reason", ""))
+	var player: Dictionary = game.players[seat] if seat >= 0 and seat < game.players.size() else {}
+	var team: int = int(player.get("color", 0))
+	var color: Color = board.player_colors[team]
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	var is_remote_roll: bool = nm != null and seat != nm.get_my_seat()
+	
+	var auto_tag: String = " [AUTO 60s]" if (is_auto and reason == "timeout") else (" [BOT]" if is_auto else "")
+	dice_caption.text = "%s%s / %s" % [player.get("name", "Jugador"), auto_tag, "TIRADA INICIAL" if game.phase == "opening" else "DADOS"]
+	dice_result.text = tr("UI_ROLLING")
+	dice_overlay.show()
+	
+	var use_fast: bool = fast_dice.button_pressed or is_auto or is_remote_roll
+	var _values: Array[int] = await dice_stage.play(color, use_fast, -1, [a, b])
+	dice_overlay.hide()
+	
+	var previous_name: String = str(player.get("name", "Jugador"))
+	var was_opening: bool = game.phase == "opening"
+	_add_log("%s%s sacó %d + %d%s" % [previous_name, auto_tag, a, b, " (inicio)" if was_opening else ""])
+	_sync_state_from_server(state)
+
+func _handle_network_moved(event: Dictionary, state: Dictionary) -> void:
+	_busy = true
+	_clear_highlights()
+	_refresh()
+	_kill_pawn_tweens()
+	
+	var seat: int = int(event.get("seat", game.current_player))
+	var pawn_idx: int = int(event.get("pawn", 0))
+	var from_progress: int = int(event.get("from", -1))
+	var to_progress: int = int(event.get("to", 0))
+	var is_auto: bool = bool(event.get("auto", false))
+	var reason: String = str(event.get("reason", ""))
+	var kind: String = "release" if from_progress == -1 and to_progress == 0 else "move"
+	
+	if seat < 0 or seat >= game.players.size() or pawn_idx < 0 or pawn_idx >= 4:
+		_sync_state_from_server(state)
+		return
+	var team: int = int(game.players[seat].color)
+	var node: Node3D = board.pawn_nodes[team][pawn_idx]
+	var color: Color = board.player_colors[team]
+	
+	# Encuadrar suavemente el movimiento de cualquier cliente para que todos lo visualicen con claridad
+	var start_world := board.to_global(_position_for_progress(seat, pawn_idx, from_progress))
+	var end_world := board.to_global(_position_for_progress(seat, pawn_idx, to_progress))
+	camera.focus_points([start_world, end_world])
+	
+	audio.play("launch" if kind == "release" else "travel", team)
+	effects.follow(node, color)
+	effects.burst(node.position, color)
+	
+	_animating_pawn_action = true
+	if node.has_method("move_release_to"):
+		if kind == "release":
+			var destination := _position_for_progress(seat, pawn_idx, 0)
+			await node.move_release_to(destination)
+		else:
+			var start := from_progress
+			var waypoints: Array[Vector3] = []
+			for progress in range(start + 1, to_progress + 1):
+				waypoints.append(_position_for_progress(seat, pawn_idx, progress))
+			var destination := _position_for_progress(seat, pawn_idx, to_progress)
+			await node.move_steps_to(waypoints, destination)
+	else:
+		node.moving = true
+		if kind == "release": node.play_launch()
+		var tween := create_tween()
+		if kind == "release":
+			var destination := _position_for_progress(seat, pawn_idx, 0)
+			node.face_destination(destination)
+			tween.tween_property(node, "position", (node.position + destination) * 0.5 + Vector3(0, 2.5, 0), 0.22).set_trans(Tween.TRANS_SINE)
+			tween.tween_property(node, "position", destination, 0.22).set_trans(Tween.TRANS_SINE)
+		else:
+			var start := from_progress
+			for progress in range(start + 1, to_progress + 1):
+				var destination := _position_for_progress(seat, pawn_idx, progress)
+				tween.tween_callback(node.face_destination.bind(destination))
+				tween.tween_property(node, "position", destination, node.step_duration())
+			tween.tween_property(node, "position", _position_for_progress(seat, pawn_idx, to_progress), .12).set_trans(Tween.TRANS_SINE)
+		await tween.finished
+		node.moving = false
+		node.play_arrival()
+	_animating_pawn_action = false
+		
+	audio.play("finish" if to_progress == Rules.FINISHED else "land")
+	effects.stop(node)
+	effects.burst(node.position, color)
+	guide.complete("release" if kind == "release" else "move")
+	if kind == "release":
+		_react("launch", team)
+		
+	var name_tag := str(game.players[seat].name)
+	var auto_tag := " [AUTO 60s]" if (is_auto and reason == "timeout") else (" [BOT]" if is_auto else "")
+	var impact := node.position
+	
+	if to_progress == Rules.FINISHED:
+		_guide_notice("finish")
+		_react("finish", team)
+	elif to_progress > Rules.TRACK_STEPS:
+		_guide_notice("home")
+	elif kind != "release" and board.is_protected_cell(game.circuit_index(seat, to_progress)):
+		audio.play("shield")
+		_guide_notice("safe")
+		_react("shield", team)
+		
+	var steps: int = to_progress - from_progress
+	_add_log("%s%s · ficha %d %s" % [name_tag, auto_tag, pawn_idx + 1, "salió de cárcel" if kind == "release" else ("coronó meta" if to_progress == Rules.FINISHED else "+%d casillas" % steps)])
+	
+	var captured_list: Array = event.get("captured", [])
+	if not captured_list.is_empty():
+		_add_log("¡%s capturó %d ficha(s) rival(es)!" % [name_tag, captured_list.size()])
+		audio.play("capture")
+		_guide_notice("capture")
+		_react("capture", team)
+		effects.burst(impact + Vector3(0, .4, 0), Color("ffb4a8"))
+		
+	_sync_state_from_server(state)
+
+func _handle_network_bonus(event: Dictionary, state: Dictionary) -> void:
+	_busy = true
+	_refresh()
+	_kill_pawn_tweens()
+	var seat: int = int(event.get("seat", game.current_player))
+	var pawn_idx: int = int(event.get("pawn", 0))
+	if seat < 0 or seat >= game.players.size() or pawn_idx < 0 or pawn_idx >= 4:
+		_sync_state_from_server(state)
+		return
+	var team: int = int(game.players[seat].color)
+	var node: Node3D = board.pawn_nodes[team][pawn_idx]
+	camera.focus_points([node.global_position, board.to_global(Vector3(0, 0.6, 0))])
+	audio.play("launch", team)
+	_animating_pawn_action = true
+	if node.has_method("move_bonus_to"):
+		await node.move_bonus_to(Vector3(0, 0.6, 0))
+	else:
+		node.play_launch()
+		var tween := create_tween()
+		tween.tween_property(node, "position", Vector3(0, 3, 0), 0.6).set_trans(Tween.TRANS_SINE)
+		tween.tween_property(node, "position", Vector3(0, 0.6, 0), 0.3)
+		await tween.finished
+	_animating_pawn_action = false
+	effects.burst(Vector3(0, .5, 0), board.player_colors[team])
+	audio.play("finish")
+	guide.complete("bonus")
+	_react("finish", team)
+	_add_log("¡Tres pares! %s coronó la ficha %d" % [str(game.players[seat].name), pawn_idx + 1])
+	_sync_state_from_server(state)
+
+func _sync_state_from_server(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	var s_pawns: Array = state.get("pawns", [])
+	if s_pawns.size() == game.pawns.size():
+		for p_idx in range(s_pawns.size()):
+			for pawn_idx in range(4):
+				game.pawns[p_idx][pawn_idx] = int(s_pawns[p_idx][pawn_idx])
+	if state.has("phase"):
+		game.phase = str(state.phase)
+	if state.has("current_player"):
+		game.current_player = int(state.current_player)
+	if state.has("winner"):
+		game.winner = int(state.winner)
+	if state.has("jail_attempts"):
+		game.jail_attempts = int(state.jail_attempts)
+	if state.has("last_roll"):
+		var lr: Array = state.last_roll
+		if lr.size() == 2:
+			game.last_roll.assign([int(lr[0]), int(lr[1])])
+		elif lr.is_empty():
+			game.last_roll.clear()
+	if state.has("consecutive_doubles"):
+		game.consecutive_doubles = int(state.consecutive_doubles)
+	if state.has("dice_remaining"):
+		var dr: Array = state.dice_remaining
+		if dr.size() == 2:
+			game.dice_remaining.assign([bool(dr[0]), bool(dr[1])])
+	if state.has("notice"):
+		game.notice = str(state.notice)
+	if state.has("opening_scores") and state.opening_scores is Dictionary:
+		_network_opening_scores = state.opening_scores.duplicate()
+	if state.has("recommendation") and state.recommendation is Dictionary:
+		_server_recommendation = state.recommendation.duplicate(true)
+	else:
+		_server_recommendation.clear()
+	if state.has("captured"):
+		game.captured.clear()
+		for c in state.captured:
+			if c is Dictionary:
+				game.captured.append(c)
+	_on_game_changed()
+
 func _add_log(text: String) -> void:
-	history_label.get_parent().visible = _details_open
+	history_label.get_parent().visible = is_multiplayer_mode or _details_open
 	_log.append(text)
 	while _log.size() > 3:
 		_log.pop_front()
@@ -971,17 +1795,54 @@ func _show_victory() -> void:
 	portrait.set_character(team, "celebrate")
 	effects.burst(Vector3(0, .6, 0), board.player_colors[team])
 	var title_lbl := victory_overlay.find_child("TitleLabel", true, false) as Label
+	title_lbl.text = "PARTIDA FINALIZADA"
 	title_lbl.add_theme_color_override("font_color", board.player_colors[team])
 	var winner_lbl := victory_overlay.find_child("WinnerLabel", true, false) as Label
-	winner_lbl.text = "%s wins!" % game.players[game.winner].name
+	winner_lbl.text = "¡%s gana la partida!" % game.players[game.winner].name
+	var subtitle_lbl := victory_overlay.find_child("SubtitleLabel", true, false) as Label
+	var standings: Array[Dictionary] = []
+	for idx in range(game.players.size()):
+		standings.append({
+			"name": str(game.players[idx].name),
+			"finished": game.finished_count(idx)
+		})
+	standings.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.finished) > int(b.finished))
+	var summary_lines: Array[String] = []
+	for rank in range(standings.size()):
+		summary_lines.append("%dº  %s  —  %d/4 fichas en meta" % [rank + 1, standings[rank].name, int(standings[rank].finished)])
+	if subtitle_lbl:
+		subtitle_lbl.text = "\n".join(summary_lines)
 	var rematch_btn := victory_overlay.find_child("RematchButton", true, false) as Button
-	rematch_btn.pressed.connect(show_lobby)
+	var content_box := rematch_btn.get_parent() as VBoxContainer
+	if is_multiplayer_mode:
+		var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+		if nm and nm.is_host():
+			rematch_btn.text = "Nueva Ronda en esta Sala"
+			rematch_btn.pressed.connect(func():
+				rematch_btn.disabled = true
+				rematch_btn.text = "Regresando a la sala..."
+				nm.back_to_lobby()
+			)
+			if content_box:
+				_button(content_box, "Salir al Menú Principal", _on_lobby_button_pressed)
+		else:
+			rematch_btn.disabled = true
+			rematch_btn.text = "Esperando al anfitrión para nueva ronda..."
+			if content_box:
+				_button(content_box, "Salir al Menú Principal", _on_lobby_button_pressed)
+	else:
+		rematch_btn.text = "Jugar de nuevo"
+		rematch_btn.pressed.connect(show_lobby)
+		if content_box:
+			_button(content_box, "Menú Principal", func():
+				get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")
+			)
 
 func _briefing_open() -> bool:
 	return is_instance_valid(faction_briefing) and faction_briefing.visible
 
 func is_board_input_locked() -> bool:
-	return _busy or _briefing_open() or _options_menu_open() or (is_instance_valid(sound_overlay) and sound_overlay.visible) or (is_instance_valid(setup_overlay) and setup_overlay.visible) or (is_instance_valid(dice_overlay) and dice_overlay.visible)
+	return _busy or _briefing_open() or _options_menu_open() or (is_instance_valid(sound_overlay) and sound_overlay.visible) or (is_instance_valid(setup_overlay) and setup_overlay.visible) or (is_instance_valid(dice_overlay) and dice_overlay.visible) or (is_multiplayer_mode and not _is_my_turn())
 
 func _preview_lobby_faction(seat: int) -> void:
 	if not is_instance_valid(lobby_portrait):
@@ -1126,6 +1987,10 @@ func _menu_action(id: int) -> void:
 			_open_sound_settings()
 		7:
 			_open_options_menu()
+		8:
+			_advisor_enabled = not _advisor_enabled
+			settings.get_popup().set_item_checked(settings.get_popup().get_item_index(8), _advisor_enabled)
+			_refresh()
 
 func _build_sound_settings() -> void:
 	sound_overlay = SoundSettingsOverlayScene.instantiate()
@@ -1173,6 +2038,11 @@ func _build_options_menu() -> void:
 	ui.add_child(options_overlay)
 	if options_overlay.has_method("set_in_game_mode"):
 		options_overlay.set_in_game_mode(true)
+	if options_overlay.has_signal("fast_dice_toggled"):
+		options_overlay.fast_dice_toggled.connect(func(enabled: bool):
+			if is_instance_valid(fast_dice):
+				fast_dice.button_pressed = enabled
+		)
 	options_overlay.back_pressed.connect(_close_options_menu)
 	options_overlay.hide()
 
@@ -1181,27 +2051,33 @@ func _open_options_menu() -> void:
 		return
 	if is_instance_valid(options_overlay):
 		options_overlay.show()
-		print("[GameController] ⚙️ Menú de opciones abierto (overlay en partida activa).")
+		print("[GameController] Menú de opciones abierto (overlay en partida activa).")
 
 func _close_options_menu() -> void:
 	if is_instance_valid(options_overlay):
 		options_overlay.hide()
-		print("[GameController] ⚙️ Menú de opciones cerrado. Partida reanudada.")
+		print("[GameController] Menú de opciones cerrado. Partida reanudada.")
 
 func _options_menu_open() -> bool:
 	return is_instance_valid(options_overlay) and options_overlay.visible
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-		if _options_menu_open():
-			_close_options_menu()
-			get_viewport().set_input_as_handled()
-		elif _sound_settings_open():
-			sound_overlay.hide()
-			get_viewport().set_input_as_handled()
-		elif not setup_overlay.visible and game.phase != "lobby" and not _busy and not _briefing_open():
-			_open_options_menu()
-			get_viewport().set_input_as_handled()
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			if _options_menu_open():
+				_close_options_menu()
+				get_viewport().set_input_as_handled()
+			elif _sound_settings_open():
+				sound_overlay.hide()
+				get_viewport().set_input_as_handled()
+			elif not setup_overlay.visible and game.phase != "lobby" and not _busy and not _briefing_open():
+				_open_options_menu()
+				get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_SPACE:
+			var focused := get_viewport().gui_get_focus_owner()
+			if not (focused is LineEdit) and is_instance_valid(roll_button) and not roll_button.disabled and not _options_menu_open() and not _sound_settings_open() and not _briefing_open() and not setup_overlay.visible:
+				_roll_clicked()
+				get_viewport().set_input_as_handled()
 
 func _react(event: String, team: int) -> void:
 	_comms_id = ""

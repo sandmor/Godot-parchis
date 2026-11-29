@@ -13,10 +13,16 @@ class_name MenuManager
 var screen_stack: Array[Control] = []
 
 func _ready() -> void:
+	TranslationServer.set_locale("es")
 	_connect_signals()
 	# Inicializar mostrando únicamente el Menú Principal
 	_hide_all_screens()
 	push_screen(main_menu)
+	# Si venimos de una partida multijugador que regresó al lobby, abrir la sala directamente
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm and nm.has_active_room() and str(nm.current_room.get("status", "")) == "lobby":
+		push_screen(multiplayer_menu)
+		multiplayer_menu.sync_from_active_room()
 
 func _hide_all_screens() -> void:
 	main_menu.visible = false
@@ -75,8 +81,8 @@ func _on_quit_selected() -> void:
 	print("[MenuManager] Cerrando aplicación...")
 
 func _on_start_local_game(players_data: Array[Dictionary]) -> void:
-	print("[MenuManager] 🎮 Transfiriendo configuración y cambiando escena a MainGame.tscn...")
-	MatchConfig.set_local_match(players_data)
+	print("[MenuManager] Transfiriendo configuración y cambiando escena a MainGame.tscn...")
+	MatchConfig.set_local_match(players_data, MatchConfig.pending_fast_dice)
 	if ResourceLoader.exists("res://MainGame.tscn"):
 		var err := get_tree().change_scene_to_file("res://MainGame.tscn")
 		if err != OK:
@@ -89,4 +95,3 @@ func _on_host_started(config: Dictionary) -> void:
 
 func _on_join_requested(code: String, player_data: Dictionary) -> void:
 	print("[MenuManager] 🎮 Conexión a sala %s completada para %s" % [code, player_data.name])
-

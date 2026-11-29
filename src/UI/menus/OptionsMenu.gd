@@ -3,6 +3,7 @@ class_name OptionsMenu
 
 signal back_pressed
 signal quit_match_pressed
+signal fast_dice_toggled(enabled: bool)
 
 # Audio sliders and labels
 @onready var master_slider: HSlider = %MasterSlider
@@ -19,6 +20,7 @@ signal quit_match_pressed
 @onready var btn_quit_match: Button = %BtnQuitMatch
 
 var is_in_game: bool = false
+var _confirm_quit_dialog: ConfirmationDialog
 
 func _ready() -> void:
 	_init_audio_controls()
@@ -83,8 +85,13 @@ func _on_fullscreen_toggled(button_pressed: bool) -> void:
 		print("[OptionsMenu] Modo Pantalla: Modo Ventana activado.")
 
 func _init_gameplay_controls() -> void:
-	fast_anim_check.button_pressed = false
+	var mc := get_node_or_null("/root/MatchConfig")
+	fast_anim_check.button_pressed = bool(mc.pending_fast_dice) if mc else false
 	fast_anim_check.toggled.connect(func(pressed: bool) -> void:
+		var match_cfg := get_node_or_null("/root/MatchConfig")
+		if match_cfg:
+			match_cfg.pending_fast_dice = pressed
+		fast_dice_toggled.emit(pressed)
 		print("[OptionsMenu] Animaciones Rápidas (Fast Dice): %s" % ("Activadas" if pressed else "Desactivadas"))
 	)
 
@@ -93,7 +100,26 @@ func _on_back_pressed() -> void:
 	back_pressed.emit()
 
 func _on_quit_match_pressed() -> void:
-	print("[OptionsMenu] 🚪 Saliendo de la partida actual hacia el Menú Principal...")
+	if not is_instance_valid(_confirm_quit_dialog):
+		_confirm_quit_dialog = ConfirmationDialog.new()
+		_confirm_quit_dialog.title = "Salir de la partida"
+		_confirm_quit_dialog.ok_button_text = "Salir"
+		_confirm_quit_dialog.cancel_button_text = "Cancelar"
+		_confirm_quit_dialog.confirmed.connect(_confirm_leave_match)
+		add_child(_confirm_quit_dialog)
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm and nm.has_active_room():
+		_confirm_quit_dialog.dialog_text = "¿Seguro que deseas abandonar la sala multijugador?\nEl servidor continuará jugando automáticamente por tu asiento."
+	else:
+		_confirm_quit_dialog.dialog_text = "¿Seguro que deseas terminar la partida actual y volver al menú principal?"
+	_confirm_quit_dialog.popup_centered(Vector2i(440, 160))
+
+func _confirm_leave_match() -> void:
+	print("[OptionsMenu] Saliendo de la partida actual hacia el Menú Principal...")
+	var nm := get_node_or_null("/root/NetworkManager") as NetworkManagerClass
+	if nm and nm.has_active_room():
+		nm.leave_room()
+		nm.clear_local_room_state()
 	quit_match_pressed.emit()
 	if ResourceLoader.exists("res://src/UI/menus/MenuManager.tscn"):
 		var err := get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")

@@ -70,10 +70,10 @@ func _on_start_pressed() -> void:
 	for i in range(count):
 		var data: Dictionary = slot_instances[i].get_player_data()
 		if data.name.is_empty():
-			status_label.text = "⚠️ El jugador %d debe tener un nombre." % (i + 1)
+			status_label.text = "El jugador %d debe tener un nombre." % (i + 1)
 			return
 		if chosen_colors.has(data.faction_id):
-			status_label.text = "⚠️ Cada jugador debe tener una facción/color diferente."
+			status_label.text = "Cada jugador debe tener una facción/color diferente."
 			return
 		chosen_colors.append(data.faction_id)
 		players.append(data)

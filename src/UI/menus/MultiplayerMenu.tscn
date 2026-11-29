@@ -62,10 +62,78 @@ text = "Conéctate con otros jugadores mediante red o código de invitación"
 [node name="Separator" type="HSeparator" parent="Center/CardPanel/Margin/Content"]
 layout_mode = 2
 
+[node name="NetworkTypeRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="NetworkTypeLabel" type="Label" parent="Center/CardPanel/Margin/Content/NetworkTypeRow"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "Tipo de Red:"
+
+[node name="NetworkTypeOption" type="OptionButton" parent="Center/CardPanel/Margin/Content/NetworkTypeRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ServerRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="ServerLabel" type="Label" parent="Center/CardPanel/Margin/Content/ServerRow"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 13
+text = "Dirección Servidor:"
+
+[node name="ServerAddressInput" type="LineEdit" parent="Center/CardPanel/Margin/Content/ServerRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "127.0.0.1:8765"
+placeholder_text = "ej. 192.168.1.15:8765 o wss://tu-servidor.onrender.com"
+
+[node name="ServerHintLabel" type="Label" parent="Center/CardPanel/Margin/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.48, 0.72, 0.78, 1)
+theme_override_font_sizes/font_size = 11
+text = "Modo LAN: Para invitar a otros en tu red local, comparte tu dirección IP."
+
 [node name="ModeSelectView" type="VBoxContainer" parent="Center/CardPanel/Margin/Content"]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 14
+
+[node name="ProfileRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content/ModeSelectView"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="ProfileLabel" type="Label" parent="Center/CardPanel/Margin/Content/ModeSelectView/ProfileRow"]
+custom_minimum_size = Vector2(130, 0)
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "Tu Nombre:"
+
+[node name="HostNameInput" type="LineEdit" parent="Center/CardPanel/Margin/Content/ModeSelectView/ProfileRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 36)
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 20
+placeholder_text = "Ingresa tu nombre (máx. 20)"
+clear_button_enabled = true
+
+[node name="ModeStatusLabel" type="Label" parent="Center/CardPanel/Margin/Content/ModeSelectView"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.45, 0.5, 1)
+theme_override_font_sizes/font_size = 13
+autowrap_mode = 3
 
 [node name="BtnChooseHost" type="Button" parent="Center/CardPanel/Margin/Content/ModeSelectView"]
 unique_name_in_owner = true
@@ -109,7 +177,7 @@ custom_minimum_size = Vector2(160, 36)
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_colors/font_uneditable_color = Color(0.411765, 0.894118, 0.921569, 1)
-text = "PARQUE-4821"
+text = "-----"
 alignment = 1
 editable = false
 
@@ -136,13 +204,15 @@ layout_mode = 2
 size_flags_horizontal = 3
 
 [node name="HostNoticeLabel" type="Label" parent="Center/CardPanel/Margin/Content/HostView"]
+unique_name_in_owner = true
 layout_mode = 2
 theme_override_colors/font_color = Color(0.45, 0.65, 0.75, 1)
 theme_override_font_sizes/font_size = 12
-text = "ℹ️ Como anfitrión, solo puedes configurar tu nombre. Los demás asientos esperan conexión remota."
+autowrap_mode = 3
+text = "Configura tu facción o la capacidad de la sala. Inicia cuando haya al menos 2 jugadores."
 
 [node name="HostSlotsScroll" type="ScrollContainer" parent="Center/CardPanel/Margin/Content/HostView"]
-custom_minimum_size = Vector2(0, 160)
+custom_minimum_size = Vector2(0, 176)
 layout_mode = 2
 horizontal_scroll_mode = 0
 
@@ -158,12 +228,48 @@ theme_override_constants/separation = 10
 
 [node name="BtnSimulatePlayer" type="Button" parent="Center/CardPanel/Margin/Content/HostView/SimulateRow"]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(0, 32)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 size_flags_horizontal = 3
 mouse_default_cursor_shape = 2
-theme_override_font_sizes/font_size = 12
-text = "➕ Simular Conexión de Jugador Remoto"
+theme_override_font_sizes/font_size = 13
+text = "+ Agregar Bot (IA) a la Sala"
+
+[node name="LobbyChatPanel" type="PanelContainer" parent="Center/CardPanel/Margin/Content/HostView"]
+layout_mode = 2
+
+[node name="ChatVBox" type="VBoxContainer" parent="Center/CardPanel/Margin/Content/HostView/LobbyChatPanel"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="LobbyChatLog" type="RichTextLabel" parent="Center/CardPanel/Margin/Content/HostView/LobbyChatPanel/ChatVBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 62)
+layout_mode = 2
+bbcode_enabled = true
+scroll_following = true
+theme_override_font_sizes/normal_font_size = 13
+text = "[color=#7fa6b8]Canal de sala activo. Escribe para conversar con jugadores o Bots.[/color]"
+
+[node name="LobbyChatRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content/HostView/LobbyChatPanel/ChatVBox"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="LobbyChatInput" type="LineEdit" parent="Center/CardPanel/Margin/Content/HostView/LobbyChatPanel/ChatVBox/LobbyChatRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_horizontal = 3
+max_length = 140
+placeholder_text = "Mensaje para la sala o los Bots..."
+
+[node name="BtnLobbySendChat" type="Button" parent="Center/CardPanel/Margin/Content/HostView/LobbyChatPanel/ChatVBox/LobbyChatRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(84, 32)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 13
+text = "Enviar"
 
 [node name="HostStatusLabel" type="Label" parent="Center/CardPanel/Margin/Content/HostView"]
 unique_name_in_owner = true
@@ -195,7 +301,40 @@ text = "Esperando jugadores... / Iniciar"
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
-theme_override_constants/separation = 14
+theme_override_constants/separation = 12
+
+[node name="RoomsBrowserHeader" type="HBoxContainer" parent="Center/CardPanel/Margin/Content/JoinView"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="BrowserTitle" type="Label" parent="Center/CardPanel/Margin/Content/JoinView/RoomsBrowserHeader"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_colors/font_color = Color(0.411765, 0.894118, 0.921569, 1)
+theme_override_font_sizes/font_size = 14
+text = "Salas Públicas Disponibles:"
+
+[node name="BtnRefreshRooms" type="Button" parent="Center/CardPanel/Margin/Content/JoinView/RoomsBrowserHeader"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(120, 32)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+theme_override_font_sizes/font_size = 13
+text = "Actualizar"
+
+[node name="RoomsScroll" type="ScrollContainer" parent="Center/CardPanel/Margin/Content/JoinView"]
+custom_minimum_size = Vector2(0, 108)
+layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="OpenRoomsList" type="VBoxContainer" parent="Center/CardPanel/Margin/Content/JoinView/RoomsScroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 6
+
+[node name="BrowserSep" type="HSeparator" parent="Center/CardPanel/Margin/Content/JoinView"]
+layout_mode = 2
 
 [node name="NameRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content/JoinView"]
 layout_mode = 2
@@ -212,7 +351,9 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
 size_flags_horizontal = 3
-text = "Invitado"
+max_length = 20
+text = "Jugador"
+clear_button_enabled = true
 
 [node name="FactionRow" type="HBoxContainer" parent="Center/CardPanel/Margin/Content/JoinView"]
 layout_mode = 2
@@ -245,7 +386,9 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
 size_flags_horizontal = 3
-placeholder_text = "Ej. PARQUE-4821"
+max_length = 8
+placeholder_text = "Ej. MEX2K (5 caracteres)"
+clear_button_enabled = true
 
 [node name="JoinStatusLabel" type="Label" parent="Center/CardPanel/Margin/Content/JoinView"]
 unique_name_in_owner = true
