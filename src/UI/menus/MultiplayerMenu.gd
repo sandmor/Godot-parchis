@@ -284,11 +284,15 @@ func _build_room(parent: Node) -> void:
 	_chat.custom_minimum_size = Vector2(0, 170)
 	box.add_child(_chat)
 	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
 	box.add_child(row)
 	_bot_button = _button(row, func(): NetClient.send("add_bot"))
 	_bot_button.set_meta("key", "NET_ADD_BOT")
 	_start_button = _button(row, _start_pressed)
 	_start_button.set_meta("key", "MULTI_START")
+	var leave_spacer := Control.new()
+	leave_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(leave_spacer)
 	_leave_button = _button(row, func(): NetClient.send("leave_room"))
 	_leave_button.set_meta("key", "NET_LEAVE_ROOM")
 

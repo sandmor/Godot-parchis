@@ -26,6 +26,7 @@ Este documento resume todas las capacidades integradas en la rama unificada `mer
 - **Experiencia de Juego Limpia y Asistida (`GameController.gd`, `Piece.gd`, `MoveAdvisor.gd`):**
   - Bloqueo estricto fuera de turno mientras se encuadran con cámara y reproducen en 3D todos los dados y movimientos de los demás clientes.
   - Barra de cuenta regresiva de 60s (`turn_deadline`), distintivo `(TÚ)` / `BOT` / `AUTO` / `SIN CONEXIÓN` y botón **`Retomar control / Sincronizar`**.
-  - Autoselección de ficha al sacar pares en la cárcel, recomendación táctica tanto online (`strategy.py`) como local (`MoveAdvisor.gd`) y botón de **1 clic (`Aplicar jugada recomendada`)**.
-  - Protección de corrutinas en `Piece.kill_movement()` (`_awaiting_finish`) y `ParquesRules.matches_snapshot()` completo para evitar bloqueos de animación o desincronización a mitad de turno.
+  - Autoselección de ficha al sacar pares en la cárcel, despliegue automático de botones de fichas/jugadas en el turno online, ejecución directa al volver a pulsar una ficha con jugada única, raycast 3D independiente del zoom sobre casillas de destino, recomendación táctica online/local y botón de **1 clic (`Aplicar jugada recomendada`)**.
+  - Envío inmediato con vaciado instantáneo del socket (`WebSocketPeer.poll()`) y reintento/resincronización automática (`_check_pending_net_action`) para que ninguna jugada online espere al temporizador de turno, además de protección de corrutinas en `Piece.kill_movement()` y `ParquesRules.matches_snapshot()`.
+  - Chat online coloreado con el color exacto de la facción de cada jugador o bot (`#ff536c`, `#48e7a0`, `#5c9dff`, `#ffcf58`) y botón **`Salir de la partida` (`Leave match`)** anclado al pie inferior del panel lateral para evitar clics accidentales junto a **`Lanzar dados`**.
 - **Localización Completa ES / EN (`Localization.gd`, `translations.csv`):** Carga reactiva en inglés y español en todos los menús, mensajes de red, asesor táctico y HUD.

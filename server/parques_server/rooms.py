@@ -339,8 +339,16 @@ class RoomManager:
                 self._bot_say(room, bot, "name")
 
     def _say(self, room: Room, sender: Member, text: str) -> None:
-        message = {"type": "chat", "from": {"player_id": sender.player_id, "name": sender.name, "bot": sender.is_bot},
-                   "text": text}
+        message = {
+            "type": "chat",
+            "from": {
+                "player_id": sender.player_id,
+                "name": sender.name,
+                "bot": sender.is_bot,
+                "color": sender.color,
+            },
+            "text": text,
+        }
         for m in room.members:
             if m.room is room:
                 m.send(message)

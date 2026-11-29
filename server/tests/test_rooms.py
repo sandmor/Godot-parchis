@@ -301,3 +301,36 @@ def test_reclaim_seat_turn_timeout_and_wrong_phase_self_heal():
     room.seats[seat] = returning
     mgr._turn_timeout_step(room)
     assert not returning.abandoned
+
+
+def test_chat_carries_faction_color_and_immediate_move(manager):
+    hc, host = new_player(manager)
+    send(manager, host, type="create_room", name="Ana", color=2, max_players=4)
+    send(manager, host, type="add_bot", color=3)
+    hc.inbox.clear()
+    send(manager, host, type="chat", text="hola")
+    chats = [m for m in hc.inbox if m["type"] == "chat"]
+    assert len(chats) == 2
+    assert chats[0]["from"]["name"] == "Ana" and chats[0]["from"]["color"] == 2
+    assert chats[1]["from"]["bot"] is True and chats[1]["from"]["color"] == 3
+
+    # Si cambia de faccion en el lobby, el chat refleja el nuevo color
+    send(manager, host, type="set_color", color=1)
+    hc.inbox.clear()
+    send(manager, host, type="chat", text="listo")
+    assert hc.last("chat")["from"]["color"] == 1
+
+    # Jugada local en partida online se ejecuta de inmediato sin esperar el timeout
+    send(manager, host, type="start_game")
+    code = hc.last("room_state")["room"]["code"]
+    room = manager.rooms[code]
+    room.rules.phase = "move"
+    room.rules.current_player = 0
+    room.rules.pawns[0] = [0, -1, -1, -1]
+    room.rules.last_roll = [3, 5]
+    room.rules.dice_remaining = [True, True]
+    hc.inbox.clear()
+    send(manager, host, type="move", pawn=0, mask=3)
+    ev = hc.last("game_state")["event"]
+    assert ev["type"] == "moved" and ev["auto"] is False and ev["to"] == 8
+    assert room.rules.pawns[0][0] == 8

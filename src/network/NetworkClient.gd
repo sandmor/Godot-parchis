@@ -56,6 +56,7 @@ var _since_ping := 0.0
 var _reconnect_timer := 0.0
 var _reconnect_budget := 0.0
 var _ping_sent_at := 0.0
+var _polling := false
 
 func _ready() -> void:
 	var config := ConfigFile.new()
@@ -134,12 +135,16 @@ func _reset_session() -> void:
 
 func _process(delta: float) -> void:
 	if _wanted or _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
+		_polling = true
 		_peer.poll()
+		_polling = false
 	match _peer.get_ready_state():
 		WebSocketPeer.STATE_OPEN:
 			_was_open = true
+			_polling = true
 			while _peer.get_available_packet_count() > 0:
 				handle_text(_peer.get_packet().get_string_from_utf8())
+			_polling = false
 			_since_ping += delta
 			if _since_ping >= PING_EVERY:
 				_since_ping = 0.0
@@ -184,12 +189,16 @@ func _retry_or_fail(delta: float) -> void:
 		_reconnect_timer = RECONNECT_EVERY
 		_open()
 
-func send(type: String, fields: Dictionary = {}) -> void:
+func send(type: String, fields: Dictionary = {}) -> bool:
 	if _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
-		return
+		return false
 	var message := fields.duplicate()
 	message["type"] = type
-	_peer.send_text(JSON.stringify(message))
+	if _peer.send_text(JSON.stringify(message)) != OK:
+		return false
+	if not _polling:
+		_peer.poll()
+	return true
 
 # ------------------------------------------------------------------ session helpers
 func now() -> float:

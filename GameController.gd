@@ -103,6 +103,8 @@ var _net_queue: Array[Dictionary] = []
 var _net_draining := false
 var _animating_pawn_action := false
 var _has_sync_error := false
+var _pending_net_action: Dictionary = {}
+var _pending_net_since := 0.0
 var _recommended_best: Dictionary = {}
 var _recommend_button: Button
 var _apply_rec_button: Button
@@ -155,6 +157,7 @@ func _process(delta: float) -> void:
 		command_dock.visible = not setup_overlay.visible and not dice_overlay.visible and not _briefing_open() and not _options_menu_open() and game.phase != "game_over"
 	if online:
 		_update_online_turn_timer()
+		_check_pending_net_action()
 	if is_instance_valid(faction_card):
 		_refresh_guidance()
 		faction_portrait.speaking = faction_card.is_visible_in_tree() and comms_reveal.revealing
@@ -472,7 +475,7 @@ func _roll_clicked() -> void:
 		# The server rolls (physically simulated); every client replays the throw it sends.
 		_busy = true
 		_refresh()
-		NetClient.send("roll")
+		_send_online_action("roll")
 		return
 	await _roll_sequence()
 
@@ -493,6 +496,8 @@ func _roll_sequence(recording: DicePlayback = null, server_values: Array[int] = 
 	var values: Array[int]
 	if not server_values.is_empty():
 		values = await dice_stage.play_recorded(recording, server_values, board.player_colors[int(player.color)], fast_dice.button_pressed)
+		if values.size() < 2:
+			values = server_values.duplicate()
 	else:
 		values = await dice_stage.play(board.player_colors[int(player.color)], fast_dice.button_pressed, _rng.randi())
 	var a := values[0]
@@ -657,30 +662,44 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var mouse := event.position as Vector2
+		if not get_play_rect().has_point(mouse):
+			return
+		var ground_hit: Variant = camera.ground_at(mouse)
+		var has_ground: bool = ground_hit is Vector3
+		var local_hit: Vector3 = board.to_local(ground_hit) if has_ground else Vector3.ZERO
 		if _selected >= 0 and game.phase == "move":
 			var closest_move: Dictionary = {}
-			var distance := 24.0
+			var distance := 36.0
+			var best_world := float(board.tile_spacing) * 0.58
 			for move in game.legal_moves():
-				if move.pawn != _selected:
+				if int(move.pawn) != _selected:
 					continue
-				var destination := board.to_global(_position_for_progress(game.current_player, _selected, move.target))
+				var dest_local := _position_for_progress(game.current_player, _selected, int(move.target))
+				var destination := board.to_global(dest_local)
 				var screen := camera.unproject_position(destination)
-				if screen.distance_to(mouse) < distance:
-					distance = screen.distance_to(mouse)
+				var screen_dist := screen.distance_to(mouse)
+				var world_dist := Vector2(local_hit.x, local_hit.z).distance_to(Vector2(dest_local.x, dest_local.z)) if has_ground else INF
+				if world_dist < best_world or screen_dist < distance:
+					best_world = minf(best_world, world_dist)
+					distance = minf(distance, screen_dist)
 					closest_move = move
 			if not closest_move.is_empty():
 				_execute_move(closest_move)
 				return
 		var selected := -1
-		var nearest := 28.0
+		var nearest := 36.0
+		var best_pawn_world := float(board.tile_spacing) * 0.64
 		var team := int(game.players[game.current_player].color)
 		for pawn in range(4):
 			if game.pawns[game.current_player][pawn] == Rules.FINISHED:
 				continue
 			var node: Piece = board.pawn_nodes[team][pawn]
 			var screen := camera.unproject_position(node.global_position + Vector3(0, 0.4, 0))
-			if screen.distance_to(mouse) < nearest:
-				nearest = screen.distance_to(mouse)
+			var screen_dist := screen.distance_to(mouse)
+			var world_dist := Vector2(local_hit.x, local_hit.z).distance_to(Vector2(node.position.x, node.position.z)) if has_ground else INF
+			if world_dist < best_pawn_world or screen_dist < nearest:
+				best_pawn_world = minf(best_pawn_world, world_dist)
+				nearest = minf(nearest, screen_dist)
 				selected = pawn
 		if selected >= 0:
 			_select_pawn(selected)
@@ -731,6 +750,9 @@ func _update_instruction_text() -> void:
 func _rebuild_choices() -> void:
 	_clear_children(choices)
 	_clear_children(pawn_buttons)
+	var online_action_turn: bool = online and _is_my_turn() and not _busy and not _briefing_open() and game.phase in ["move", "bonus"]
+	pawn_buttons.visible = _details_open or online_action_turn
+	choices.visible = _details_open or online_action_turn
 	focus_button.disabled = _selected < 0 or _busy or _briefing_open()
 	if _busy or _briefing_open():
 		return
@@ -748,6 +770,13 @@ func _rebuild_choices() -> void:
 			button.add_theme_stylebox_override("normal", _style(Color("35402b"), Color("fff3a6")))
 		elif pawn in movable:
 			button.add_theme_stylebox_override("normal", _style(Color("16433c"), Color("9effb1")))
+	if game.phase == "bonus":
+		for pawn in movable:
+			var bonus_btn := _button(choices, "%s -> %s" % [tr("PAWN_DETAILS") % [pawn + 1, tr("PAWN_READY")], tr("PAWN_GOAL")], _execute_bonus.bind(pawn))
+			bonus_btn.add_theme_color_override("font_color", Color("ffcf58"))
+			bonus_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			bonus_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		return
 	if _selected < 0:
 		return
 	for move in game.legal_moves():
@@ -775,6 +804,14 @@ func _select_pawn(pawn: int) -> void:
 	if game.phase == "bonus":
 		_execute_bonus(pawn)
 		return
+	if online and game.phase == "move" and _selected == pawn:
+		var single_moves: Array[Dictionary] = []
+		for mv in game.legal_moves():
+			if int(mv.pawn) == pawn:
+				single_moves.append(mv)
+		if single_moves.size() == 1:
+			_execute_move(single_moves[0])
+			return
 	audio.play("select")
 	board.pawn_nodes[int(game.players[game.current_player].color)][pawn].acknowledge()
 	_selected = pawn
@@ -902,25 +939,33 @@ func _update_cell_info() -> void:
 func _execute_move(move: Dictionary) -> void:
 	if not _is_my_turn() or _busy or _briefing_open() or _sound_settings_open() or game.phase != "move":
 		return
-	var valid := false
+	var chosen: Dictionary = {}
+	var req_pawn: int = int(move.get("pawn", -1))
+	var req_mask: int = int(move.get("mask", -1))
+	var has_target: bool = move.has("target")
+	var req_target: int = int(move.get("target", -999))
 	for legal in game.legal_moves():
-		if legal == move:
-			valid = true
-	if not valid:
+		if int(legal.pawn) == req_pawn and int(legal.mask) == req_mask:
+			if has_target and int(legal.target) != req_target:
+				continue
+			chosen = legal
+			break
+	if chosen.is_empty():
 		return
 	if online:
 		_busy = true
 		_clear_highlights()
 		_refresh()
-		NetClient.send("move", {"pawn": int(move.pawn), "mask": int(move.mask)})
+		_send_online_action("move", {"pawn": int(chosen.pawn), "mask": int(chosen.mask)})
 		return
-	await _animate_move(move)
+	await _animate_move(chosen)
 
 func _animate_move(move: Dictionary) -> void:
 	_busy = true
+	_animating_pawn_action = true
+	_kill_pawn_tweens()
 	_clear_highlights()
 	_refresh()
-	_kill_pawn_tweens()
 	var player := game.current_player
 	var team := int(game.players[player].color)
 	var node: Piece = board.pawn_nodes[team][int(move.pawn)]
@@ -928,7 +973,6 @@ func _animate_move(move: Dictionary) -> void:
 	audio.play("launch" if move.kind == "release" else "travel", team)
 	effects.follow(node, color)
 	effects.burst(node.position, color)
-	_animating_pawn_action = true
 	if move.kind == "release":
 		await node.move_release_to(_position_for_progress(player, move.pawn, 0))
 	else:
@@ -975,18 +1019,18 @@ func _execute_bonus(pawn: int) -> void:
 	if online:
 		_busy = true
 		_refresh()
-		NetClient.send("bonus", {"pawn": pawn})
+		_send_online_action("bonus", {"pawn": pawn})
 		return
 	await _animate_bonus(pawn)
 
 func _animate_bonus(pawn: int) -> void:
 	_busy = true
-	_refresh()
+	_animating_pawn_action = true
 	_kill_pawn_tweens()
+	_refresh()
 	var team := int(game.players[game.current_player].color)
 	var node: Piece = board.pawn_nodes[team][pawn]
 	audio.play("launch", team)
-	_animating_pawn_action = true
 	await node.move_bonus_to(Vector3(0, 0.6, 0))
 	_animating_pawn_action = false
 	effects.burst(Vector3(0, .5, 0), board.player_colors[team])
@@ -1340,6 +1384,8 @@ func _start_online_match() -> void:
 	start_match_with_entries(entries)
 	lobby_button.text = tr("NET_LEAVE_MATCH")
 	lobby_button.tooltip_text = tr("NET_LEAVE_MATCH_TIP")
+	lobby_button.add_theme_stylebox_override("normal", _style(Color(0.14, 0.045, 0.065, 0.85), Color(0.75, 0.3, 0.36, 0.65)))
+	lobby_button.add_theme_color_override("font_color", Color("ffb4bc"))
 	_build_online_panel()
 	NetClient.game_message.connect(_on_net_message)
 	NetClient.room_changed.connect(_on_net_room_changed)
@@ -1427,8 +1473,43 @@ func _refresh_online_panel() -> void:
 		_recommend_label.text = ""
 		_recommended_best.clear()
 
+func _send_online_action(type: String, fields: Dictionary = {}) -> bool:
+	if not NetClient.send(type, fields):
+		_busy = false
+		_pending_net_action.clear()
+		_refresh()
+		_flash_banner(tr("NET_RECONNECTING"))
+		return false
+	_pending_net_action = {"type": type, "fields": fields.duplicate(true), "retried": false}
+	_pending_net_since = _clock
+	return true
+
+func _check_pending_net_action() -> void:
+	if _pending_net_action.is_empty():
+		return
+	if _net_draining or not _net_queue.is_empty() or dice_stage.playing or _animating_pawn_action:
+		_pending_net_since = _clock
+		return
+	var elapsed: float = _clock - _pending_net_since
+	var retried: bool = bool(_pending_net_action.get("retried", false))
+	if not retried and elapsed >= 1.5:
+		_pending_net_action["retried"] = true
+		var act_type: String = str(_pending_net_action.get("type", ""))
+		var raw_fields: Variant = _pending_net_action.get("fields", {})
+		var act_fields: Dictionary = raw_fields if raw_fields is Dictionary else {}
+		if act_type in ["move", "bonus"]:
+			NetClient.send(act_type, act_fields)
+		else:
+			NetClient.request_sync()
+	elif retried and elapsed >= 3.5:
+		_pending_net_action.clear()
+		_busy = false
+		NetClient.request_sync()
+		_refresh()
+
 func _unlock_pressed() -> void:
 	_has_sync_error = false
+	_pending_net_action.clear()
 	if not _net_draining and _net_queue.is_empty():
 		_busy = false
 	if not NetClient.is_connected_to_server:
@@ -1485,6 +1566,7 @@ func _on_clock_synced(adjust: float, rtt: float) -> void:
 
 func _on_net_message(message: Dictionary) -> void:
 	_has_sync_error = false
+	_pending_net_action.clear()
 	_net_queue.append(message)
 	_drain_net_queue()
 
@@ -1530,6 +1612,7 @@ func _apply_net_message(message: Dictionary) -> void:
 	_refresh()
 
 func _on_net_error(code: String, message: String) -> void:
+	_pending_net_action.clear()
 	if code in ["wrong_phase", "not_your_turn", "illegal_move", "not_in_room"]:
 		_has_sync_error = true
 	if _busy and _net_queue.is_empty() and not _net_draining:

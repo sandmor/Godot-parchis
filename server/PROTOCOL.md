@@ -138,7 +138,7 @@ Un bot es un asiento controlado por el servidor: juega con el mismo evaluador qu
 el recomendador (`strategy.py`), con el retardo `--autoplay-delay`, y sus jugadas llegan
 con `auto:true` y `bot:true`. Los bots hablan en el chat (saludan, comentan capturas y
 el final) y responden a saludos. Los jugadores que abandonan tambien los juega el servidor.
-`chat`: `{"type":"chat","from":{"player_id","name","bot"},"text":"..."}`.
+`chat`: `{"type":"chat","from":{"player_id","name","bot","color"},"text":"..."}`.
 
 ## Recomendacion de jugada
 

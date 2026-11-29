@@ -1,0 +1,4 @@
+Color de chat online
+mover "leave match" boton al fondo de la pantalla
+
+al hacer el movimiento en local, se envia al server pero no se ejecuta hasta que se acaba el tiempo

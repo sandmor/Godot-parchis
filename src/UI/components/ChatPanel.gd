@@ -4,6 +4,7 @@ class_name ChatPanel
 ## beside the board. Bots talk here too.
 
 const MAX_LINES := 60
+const FACTION_HEX: Array[String] = ["ff536c", "48e7a0", "5c9dff", "ffcf58"]
 
 var _log: RichTextLabel
 var _input: LineEdit
@@ -40,9 +41,23 @@ func _submit() -> void:
 	_input.clear()
 	_input.grab_focus()
 
+func _resolve_sender_tint(sender: Dictionary) -> String:
+	if sender.has("color") and sender.get("color") != null:
+		var direct_color: int = int(sender.get("color", -1))
+		if direct_color >= 0 and direct_color < FACTION_HEX.size():
+			return FACTION_HEX[direct_color]
+	var sender_id: String = str(sender.get("player_id", ""))
+	var sender_name: String = str(sender.get("name", ""))
+	for member in NetClient.members():
+		if (not sender_id.is_empty() and str(member.get("player_id", "")) == sender_id) or (not sender_name.is_empty() and str(member.get("name", "")) == sender_name):
+			var member_color: int = int(member.get("color", -1))
+			if member_color >= 0 and member_color < FACTION_HEX.size():
+				return FACTION_HEX[member_color]
+	return "9ad8ff" if bool(sender.get("bot", false)) else "b9ff75"
+
 func _on_chat(sender: Dictionary, text: String) -> void:
 	var author := str(sender.get("name", "?")).replace("[", "[lb]")
-	var tint := "9ad8ff" if bool(sender.get("bot", false)) else "b9ff75"
+	var tint := _resolve_sender_tint(sender)
 	_log.append_text("[color=#%s]%s[/color]: %s\n" % [tint, author, text.replace("[", "[lb]")])
 	_lines += 1
 	if _lines > MAX_LINES:
