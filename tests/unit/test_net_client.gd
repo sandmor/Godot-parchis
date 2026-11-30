@@ -71,8 +71,13 @@ func _run() -> void:
 	check(rules.last_roll[0] == 3 and rules.last_roll[1] == 5, "Last roll restored")
 	check(rules.dice_remaining == [true, false] and rules.captured[0].pawn == 1, "Dice and captures restored")
 	check(not rules.legal_moves().is_empty(), "Restored state yields legal moves")
-	check(rules.matches_snapshot({"players": rules.players, "pawns": rules.pawns, "phase": "move",
-		"current_player": 1, "winner": -1}), "Mirror matches its own snapshot")
-	check(not rules.matches_snapshot({"players": rules.players, "pawns": rules.pawns, "phase": "move",
-		"current_player": 0, "winner": -1}), "A different turn is detected")
+	var own := {"players": rules.players, "pawns": rules.pawns, "phase": "move", "current_player": 1,
+		"winner": -1, "jail_attempts": 3, "consecutive_doubles": 1, "dice_remaining": [true, false], "last_roll": [3, 5]}
+	check(rules.matches_snapshot(own), "Mirror matches its own snapshot")
+	var other_turn := own.duplicate()
+	other_turn.current_player = 0
+	check(not rules.matches_snapshot(other_turn), "A different turn is detected")
+	var other_dice := own.duplicate()
+	other_dice.dice_remaining = [false, false]
+	check(not rules.matches_snapshot(other_dice), "Different remaining dice are detected")
 	finish("NetworkClient message handling and rules snapshot verified.")

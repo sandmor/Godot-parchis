@@ -17,7 +17,7 @@ func _run() -> void:
 	var database := ProjectSettings.globalize_path("user://online_test.sqlite3")
 	DirAccess.remove_absolute(database)
 	OS.set_environment("PYTHONPATH", ProjectSettings.globalize_path("res://server"))
-	server_pid = OS.create_process(python, ["-m", "parques_server", "--port", str(PORT), "--db", database,
+	server_pid = OS.create_process(python, ["-m", "parques_server", "--port", str(PORT), "--db", database, "--require-auth",
 		"--sync-timeout", "3", "--autoplay-delay", "0.05", "--grace", "5"])
 	check(server_pid > 0, "Server process started")
 	# Whatever happens (including a failed check), the server must not outlive the test.
