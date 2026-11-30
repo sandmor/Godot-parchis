@@ -349,6 +349,7 @@ func _display_name() -> String:
 
 func _disconnect_pressed() -> void:
 	NetClient.disconnect_from_server()
+	_guest_name = "" # Back to the account screen; the name stays prefilled.
 	show_view("connect")
 	_connect_button.disabled = false
 	_set_status("")
