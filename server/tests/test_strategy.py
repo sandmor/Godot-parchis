@@ -170,7 +170,7 @@ def test_bot_management_and_permissions(manager):
 
 
 async def test_bot_plays_a_whole_game_and_talks():
-    mgr = RoomManager(autoplay_delay=0.0, rng=random.Random(4), dice_roller=quick_throw)
+    mgr = RoomManager(autoplay_delay=0.0, rng=random.Random(4), dice_roller=quick_throw, hold_factor=0)
     hc, host = new_player(mgr)
     send(mgr, host, type="create_room", name="Ana", color=0)
     code = hc.last("room_state")["room"]["code"]
