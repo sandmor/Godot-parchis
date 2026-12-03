@@ -2,13 +2,15 @@ extends Control
 class_name MenuManager
 
 ## Coordinates navigation between menu screens.
-## Manages MainMenu, LocalSetup, MultiplayerMenu, and OptionsMenu
+## Manages MainMenu, LocalSetup, MultiplayerMenu, TutorialMenu, and OptionsMenu
 ## using a navigation stack.
 
 @onready var main_menu: MainMenu = %MainMenu
 @onready var local_setup: LocalSetup = %LocalSetup
 @onready var multiplayer_menu: MultiplayerMenu = %MultiplayerMenu
 @onready var options_menu: OptionsMenu = %OptionsMenu
+@onready var tutorial_menu: Control = %TutorialMenu
+@onready var tutorial_back: Button = tutorial_menu.get_node("%BtnBack")
 
 var screen_stack: Array[Control] = []
 
@@ -28,6 +30,7 @@ func _hide_all_screens() -> void:
 	local_setup.visible = false
 	multiplayer_menu.visible = false
 	options_menu.visible = false
+	tutorial_menu.visible = false
 
 func push_screen(new_screen: Control) -> void:
 	if screen_stack.size() > 0:
@@ -54,7 +57,10 @@ func _connect_signals() -> void:
 		multiplayer_menu.open()
 	)
 	main_menu.options_selected.connect(func() -> void: push_screen(options_menu))
-	main_menu.tutorial_selected.connect(_on_tutorial_selected)
+	main_menu.tutorial_selected.connect(func() -> void:
+		push_screen(tutorial_menu)
+		tutorial_back.grab_focus()
+	)
 	main_menu.quit_selected.connect(_on_quit_selected)
 	
 	# LocalSetup signals
@@ -67,13 +73,10 @@ func _connect_signals() -> void:
 	
 	# OptionsMenu signals
 	options_menu.back_pressed.connect(func() -> void: pop_screen())
-
-func _on_tutorial_selected() -> void:
-	print("[MenuManager] Parques tutorial selected.")
-	print("  -> 1. Roll doubles to release a pawn.")
-	print("  -> 2. Move around the circuit; safe and launch spaces protect pawns.")
-	print("  -> 3. Capture exposed rivals to send them to jail. Doubles retain the turn.")
-	print("  -> 4. Bring all four pawns to the goal to win.")
+	tutorial_back.pressed.connect(func() -> void:
+		pop_screen()
+		main_menu.btn_tutorial.grab_focus()
+	)
 
 func _on_quit_selected() -> void:
 	print("[MenuManager] Closing application...")

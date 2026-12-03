@@ -30,6 +30,8 @@ The four lights beneath each player's name track pawns that have reached the goa
 The interface defaults to English. **Options → Language → Español** switches to
 Spanish and saves the choice.
 
+**Tutorial** on the main menu opens a guide to the game's rules.
+
 **Camera:** wheel to zoom, middle-drag to pan, right-drag to orbit, **T** for top
 view, **G** to toggle the angle. **Overview** restores the full board.
 

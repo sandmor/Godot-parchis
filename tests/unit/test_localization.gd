@@ -87,6 +87,23 @@ func _test_menus() -> void:
 	var menus: Control = load("res://src/UI/menus/MenuManager.tscn").instantiate()
 	root.add_child(menus)
 	await process_frame
+	await click(menus.main_menu.btn_tutorial)
+	var tutorial := menus.get_node_or_null("TutorialMenu")
+	check(tutorial != null and tutorial.visible, "Tutorial button opens a visible guide")
+	check(not menus.main_menu.visible, "Main menu is hidden while the tutorial is open")
+	var tutorial_back: Button = tutorial.find_child("BtnBack", true, false)
+	check(tutorial_back.has_focus(), "Tutorial back button receives keyboard focus")
+	var opening: Label = tutorial.find_child("Opening", true, false)
+	for locale in ["es", "en"]:
+		TranslationServer.set_locale(locale)
+		await process_frame
+		check(opening.tr(opening.text) == ("Highest opening roll starts; ties are rolled again." if locale == "en" else "La tirada inicial más alta comienza; los empates se repiten."), "Tutorial follows the selected language")
+	await click(tutorial_back)
+	check(menus.main_menu.visible and not tutorial.visible, "Tutorial back button returns to the main menu")
+	check(menus.main_menu.btn_tutorial.has_focus(), "Returning from tutorial restores keyboard focus")
+	await click(menus.main_menu.btn_tutorial)
+	check(tutorial.visible and menus.screen_stack.size() == 2, "Tutorial can be reopened without stacking duplicate screens")
+	await click(tutorial_back)
 	var slot: PlayerSlot = menus.local_setup.slot_instances[0]
 	var other: PlayerSlot = menus.local_setup.slot_instances[1]
 	slot.name_input.text = "Lucía {Pilot}"
