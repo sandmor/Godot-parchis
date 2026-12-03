@@ -1593,10 +1593,12 @@ func _apply_net_message(message: Dictionary) -> void:
 				var ev_from: int = int(event.get("from", -1))
 				var ev_to: int = int(event.get("to", 0))
 				if ev_seat >= 0 and ev_seat < game.players.size():
-					camera.focus_points([
+					# Must be typed: focus_points takes Array[Vector3], and an untyped literal
+					# raises a script error that aborts this handler before the move is applied.
+					var span: Array[Vector3] = [
 						board.to_global(_position_for_progress(ev_seat, ev_pawn, ev_from)),
-						board.to_global(_position_for_progress(ev_seat, ev_pawn, ev_to))
-					])
+						board.to_global(_position_for_progress(ev_seat, ev_pawn, ev_to))]
+					camera.focus_points(span)
 				for move in game.legal_moves():
 					if int(move.pawn) == ev_pawn and int(move.mask) == int(event.mask):
 						await _animate_move(move)
