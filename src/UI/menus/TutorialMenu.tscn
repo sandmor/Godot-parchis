@@ -1,0 +1,98 @@
+[gd_scene format=3]
+
+[node name="TutorialMenu" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="DimBackground" type="ColorRect" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.012, 0.02, 0.035, 0.88)
+
+[node name="Center" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="CardPanel" type="PanelContainer" parent="Center"]
+custom_minimum_size = Vector2(700, 0)
+layout_mode = 2
+
+[node name="Margin" type="MarginContainer" parent="Center/CardPanel"]
+layout_mode = 2
+theme_override_constants/margin_left = 32
+theme_override_constants/margin_top = 28
+theme_override_constants/margin_right = 32
+theme_override_constants/margin_bottom = 28
+
+[node name="Content" type="VBoxContainer" parent="Center/CardPanel/Margin"]
+layout_mode = 2
+theme_override_constants/separation = 16
+
+[node name="Title" type="Label" parent="Center/CardPanel/Margin/Content"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.411765, 0.894118, 0.921569, 1)
+theme_override_font_sizes/font_size = 24
+text = "MAIN_TUTORIAL"
+
+[node name="Subtitle" type="Label" parent="Center/CardPanel/Margin/Content"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.384314, 0.74902, 0.788235, 1)
+theme_override_font_sizes/font_size = 13
+text = "TUTORIAL_SUBTITLE"
+autowrap_mode = 3
+
+[node name="Separator" type="HSeparator" parent="Center/CardPanel/Margin/Content"]
+layout_mode = 2
+
+[node name="Rules" type="VBoxContainer" parent="Center/CardPanel/Margin/Content"]
+layout_mode = 2
+theme_override_constants/separation = 14
+
+[node name="Opening" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_OPENING"
+autowrap_mode = 3
+
+[node name="Release" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_RELEASE"
+autowrap_mode = 3
+
+[node name="Move" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_MOVE"
+autowrap_mode = 3
+
+[node name="Capture" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_CAPTURE"
+autowrap_mode = 3
+
+[node name="Doubles" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_DOUBLES"
+autowrap_mode = 3
+
+[node name="Win" type="Label" parent="Center/CardPanel/Margin/Content/Rules"]
+layout_mode = 2
+text = "TUTORIAL_WIN"
+autowrap_mode = 3
+
+[node name="BtnBack" type="Button" parent="Center/CardPanel/Margin/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 42)
+layout_mode = 2
+mouse_default_cursor_shape = 2
+text = "UI_MAIN_MENU"

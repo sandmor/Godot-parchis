@@ -137,6 +137,13 @@ MAIN_TAGLINE,CYBERNETIC ARENA  /  UNIVERSITY PROJECT,ARENA CIBERNÉTICA  /  PROY
 MAIN_LOCAL,Local match,Partida local
 MAIN_MULTIPLAYER,Multiplayer,Multijugador
 MAIN_TUTORIAL,Tutorial,Tutorial
+TUTORIAL_SUBTITLE,Learn the rules before entering the arena.,Aprende las reglas antes de entrar a la arena.
+TUTORIAL_OPENING,Highest opening roll starts; ties are rolled again.,La tirada inicial más alta comienza; los empates se repiten.
+TUTORIAL_RELEASE,"Roll doubles to release a pawn; if all unfinished pawns are jailed, you have up to three attempts. After release, roll again.","Saca dobles para liberar una ficha; si todas las fichas pendientes están en la cárcel, tienes hasta tres intentos. Tras salir, lanza de nuevo."
+TUTORIAL_MOVE,"Select a glowing pawn and a green destination. Use each die whole, on different pawns or combined on one.","Selecciona una ficha iluminada y un destino verde. Usa cada dado entero, en fichas distintas o combinados en una."
+TUTORIAL_CAPTURE,"Landing on an exposed rival sends it to jail. Safe spaces, launch spaces and the pawn's own home lane protect it.","Caer sobre un rival expuesto lo envía a la cárcel. Los seguros, las salidas y su propio carril final lo protegen."
+TUTORIAL_DOUBLES,Doubles keep your turn. Three consecutive doubles send one chosen unfinished pawn directly to the goal.,Los dobles conservan el turno. Tres dobles consecutivos envían una ficha pendiente elegida directamente a la meta.
+TUTORIAL_WIN,Bring all four pawns to the goal with exact rolls to win.,Lleva las cuatro fichas a la meta con tiradas exactas para ganar.
 UI_QUIT,Quit,Salir
 MAIN_FOOTER,Godot 4.x Engine · UI Prototype,Motor Godot 4.x · Prototipo de interfaz
 OPTIONS_TITLE,OPTIONS,OPCIONES
