@@ -40,7 +40,7 @@ class ReleasePackages(unittest.TestCase):
                         self.assertFalse(path.startswith((
                             "tests/", "tools/", "artifacts/", "build/", "export/", "node_modules/", "server/", "docs/",
                         )), path)
-                        self.assertNotIn(Path(path).suffix, (".csv", ".md", ".py"), path)
+                        self.assertNotIn(Path(path).suffix, (".csv", ".md", ".py", ".pdf", ".txt"), path)
                     print(f"{name}: {len(files)} runtime files; both catalogs present; development files excluded")
 
 
