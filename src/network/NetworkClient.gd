@@ -20,7 +20,7 @@ signal recommendation_received(recommendation: Dictionary)
 signal clock_synced(adjust: float, rtt: float)
 
 const CONFIG_PATH := "user://network.cfg"
-const DEFAULT_URL := "ws://127.0.0.1:8765"
+const DEFAULT_URL := "wss://parques-backend.sandmor.dev"
 const PING_EVERY := 15.0
 const RECONNECT_EVERY := 2.0
 const RECONNECT_FOR := 60.0
