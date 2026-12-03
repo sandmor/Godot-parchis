@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" uid="uid://localsetup001" path="res://src/UI/menus/LocalSetup.tscn" id="3_local"]
 [ext_resource type="PackedScene" uid="uid://multiplayermenu01" path="res://src/UI/menus/MultiplayerMenu.tscn" id="4_mp"]
 [ext_resource type="PackedScene" uid="uid://optionsmenu0001" path="res://src/UI/menus/OptionsMenu.tscn" id="5_opt"]
+[ext_resource type="PackedScene" path="res://src/UI/menus/TutorialMenu.tscn" id="6_tutorial"]
 
 [node name="MenuManager" type="Control"]
 layout_mode = 3
@@ -30,6 +31,11 @@ visible = false
 layout_mode = 1
 
 [node name="OptionsMenu" parent="." instance=ExtResource("5_opt")]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+
+[node name="TutorialMenu" parent="." instance=ExtResource("6_tutorial")]
 unique_name_in_owner = true
 visible = false
 layout_mode = 1

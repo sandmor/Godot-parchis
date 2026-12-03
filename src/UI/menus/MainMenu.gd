@@ -29,7 +29,7 @@ func _on_multiplayer_pressed() -> void:
 	multiplayer_selected.emit()
 
 func _on_tutorial_pressed() -> void:
-	print("[MainMenu] Tutorial prototype selected...")
+	print("[MainMenu] Opening tutorial...")
 	tutorial_selected.emit()
 
 func _on_options_pressed() -> void:
