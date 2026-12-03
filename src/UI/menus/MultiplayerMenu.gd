@@ -170,7 +170,7 @@ func _build_connect(parent: Node) -> void:
 	box.add_child(presets)
 	var lan_btn := _button(presets, func(): _url_input.text = "ws://127.0.0.1:8765")
 	lan_btn.set_meta("key", "NET_PRESET_LAN")
-	var cloud_btn := _button(presets, func(): _url_input.text = "wss://parques-backend.onrender.com")
+	var cloud_btn := _button(presets, func(): _url_input.text = "wss://parques-backend.sandmor.dev")
 	cloud_btn.set_meta("key", "NET_PRESET_CLOUD")
 	var row := HBoxContainer.new()
 	box.add_child(row)
