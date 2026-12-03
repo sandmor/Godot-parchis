@@ -91,10 +91,18 @@ func _test_menus() -> void:
 	var other: PlayerSlot = menus.local_setup.slot_instances[1]
 	slot.name_input.text = "Lucía {Pilot}"
 	other.faction_option.select(3)
-	menus.multiplayer_menu._reset_host_lobby()
-	menus.multiplayer_menu._on_simulate_remote_player_connected()
-	var remote: PlayerSlot = menus.multiplayer_menu.host_slot_instances[1]
-	var remote_name := remote.name_input.text
+	# A server session with a host and a bot, injected as the server would send it.
+	var net := root.get_node("NetClient")
+	net.handle_message({"type": "welcome", "player_id": "me", "token": "t", "auth_required": true, "accounts": true})
+	net.handle_message({"type": "auth_ok", "user": {"user_id": 1, "username": "Ana"}})
+	net.handle_message({"type": "room_state", "room": {"code": "ABCDE", "status": "lobby", "host_id": "me", "max_players": 4,
+		"members": [
+			{"player_id": "me", "name": "Ana", "color": 0, "connected": true, "abandoned": false, "bot": false, "seat": null},
+			{"player_id": "b1", "name": "Bot Alfa", "color": 2, "connected": true, "abandoned": false, "bot": true, "seat": null}]},
+		"you": {"player_id": "me", "seat": null}})
+	var room_menu = menus.multiplayer_menu
+	room_menu.open()
+	check(room_menu._view == "room", "A session inside a room opens the room lobby")
 	for locale in ["es", "en"]:
 		TranslationServer.set_locale(locale)
 		await process_frame
@@ -105,9 +113,14 @@ func _test_menus() -> void:
 		check(other.faction_option.get_item_text(3) == ("Solar Corsairs (Yellow)" if locale == "en" else "Corsarios Solares (Amarillo)"), "Faction names and colors are localized together")
 		check(menus.options_menu.btn_back.text == ("Return to main menu" if locale == "en" else "Volver al menú principal"), "Options navigation follows language")
 		check(menus.options_menu.language_option.selected == (0 if locale == "en" else 1), "Language selector tracks active language")
-		check(remote.name_input.text == remote_name and not remote.name_input.editable, "Remote identity and permissions survive language changes")
-		check(remote.role_badge.text == ("CONNECTED" if locale == "en" else "CONECTADO"), "Connection badges follow language")
-		check(menus.multiplayer_menu.host_slot_instances[0].name_input.text == ("Host (You)" if locale == "en" else "Anfitrión (Tú)"), "Generated host identity follows language")
+		check(room_menu._bot_button.text == ("Add bot" if locale == "en" else "Agregar bot"), "Room buttons follow language")
+		check(room_menu._start_button.text == ("Start room" if locale == "en" else "Iniciar sala"), "Start button follows language")
+		var tags: PackedStringArray = []
+		for label in room_menu._members_box.find_children("*", "Label", true, false):
+			tags.append(label.text)
+		check(("HOST" if locale == "en" else "ANFITRIÓN") in " ".join(tags), "Member tags follow language: %s" % [tags])
+		check(("BOT" in " ".join(tags)) and ("YOU" if locale == "en" else "TÚ") in " ".join(tags), "Bot and self tags are shown")
+		check(room_menu._color_option.get_item_text(2) == PlayerSlot.faction_label(2), "Color picker names follow language")
 		menus.local_setup.slot_instances[1].name_input.text = ""
 		menus.local_setup._on_start_pressed()
 		check(menus.local_setup.status_label.text == ("Player 2 must have a name." if locale == "en" else "El jugador 2 debe tener un nombre."), "Setup validation uses selected language")
@@ -122,6 +135,7 @@ func _test_menus() -> void:
 	check(saved.load(localization.settings_path) == OK and saved.get_value("localization", "language") == "es", "Options selector saves the preference")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(localization.settings_path))
 	localization.settings_path = original_path
+	net.disconnect_from_server()
 	menus.queue_free()
 	await process_frame
 

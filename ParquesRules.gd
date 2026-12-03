@@ -69,6 +69,59 @@ func configure(entries: Array[Dictionary]) -> bool:
 	changed.emit()
 	return true
 
+## Replaces the whole state with an authoritative server snapshot (online play).
+## The localized notice is kept: it follows the local rules mirror, not server text.
+func load_snapshot(state: Dictionary) -> void:
+	players.clear()
+	for player in state.players:
+		players.append({"name": str(player.name), "color": int(player.color)})
+	pawns.clear()
+	for row in state.pawns:
+		var progress: Array[int] = []
+		for value in row:
+			progress.append(int(value))
+		pawns.append(progress)
+	current_player = int(state.current_player)
+	phase = str(state.phase)
+	winner = int(state.winner)
+	last_roll.clear()
+	for value in state.last_roll:
+		last_roll.append(int(value))
+	dice_remaining = [bool(state.dice_remaining[0]), bool(state.dice_remaining[1])]
+	consecutive_doubles = int(state.consecutive_doubles)
+	jail_attempts = int(state.jail_attempts)
+	captured.clear()
+	for entry in state.captured:
+		captured.append({"player": int(entry.player), "pawn": int(entry.pawn)})
+	if state.has("opening_scores") and state.opening_scores is Dictionary:
+		_opening_scores.clear()
+		for k in state.opening_scores:
+			_opening_scores[int(k)] = int(state.opening_scores[k])
+	changed.emit()
+
+## True when this mirror already equals a server snapshot (no correction needed).
+func matches_snapshot(state: Dictionary) -> bool:
+	if players.size() != state.players.size() or phase != str(state.phase):
+		return false
+	if current_player != int(state.current_player) or winner != int(state.winner):
+		return false
+	if jail_attempts != int(state.jail_attempts) or consecutive_doubles != int(state.consecutive_doubles):
+		return false
+	if state.has("dice_remaining") and state.dice_remaining.size() == 2:
+		if dice_remaining[0] != bool(state.dice_remaining[0]) or dice_remaining[1] != bool(state.dice_remaining[1]):
+			return false
+	if state.has("last_roll"):
+		if last_roll.size() != state.last_roll.size():
+			return false
+		for i in range(last_roll.size()):
+			if int(last_roll[i]) != int(state.last_roll[i]):
+				return false
+	for index in range(pawns.size()):
+		for pawn in range(4):
+			if int(pawns[index][pawn]) != int(state.pawns[index][pawn]):
+				return false
+	return true
+
 func roll(a: int, b: int) -> bool:
 	if phase not in ["opening", "await_roll"] or a < 1 or a > 6 or b < 1 or b > 6:
 		return false

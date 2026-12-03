@@ -5,3 +5,9 @@
 # Generated release packages
 /build/
 /export/
+/.wrangler/
+/artifacts/tests/
+__pycache__/
+.pytest_cache/
+.venv/
+*.sqlite3

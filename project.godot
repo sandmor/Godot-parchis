@@ -19,6 +19,7 @@ config/icon="res://icon.svg"
 
 Localization="*res://src/localization/Localization.gd"
 MatchConfig="*res://src/data/MatchConfig.gd"
+NetClient="*res://src/network/NetworkClient.gd"
 
 [display]
 

@@ -38,7 +38,7 @@ class ReleasePackages(unittest.TestCase):
                     self.assertNotIn("UnitVisual.gdc", files)
                     for path in files:
                         self.assertFalse(path.startswith((
-                            "tests/", "tools/", "artifacts/", "build/", "export/", "node_modules/",
+                            "tests/", "tools/", "artifacts/", "build/", "export/", "node_modules/", "server/", "docs/",
                         )), path)
                         self.assertNotIn(Path(path).suffix, (".csv", ".md", ".py"), path)
                     print(f"{name}: {len(files)} runtime files; both catalogs present; development files excluded")
