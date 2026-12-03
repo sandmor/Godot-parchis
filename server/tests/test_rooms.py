@@ -148,7 +148,7 @@ async def test_disconnect_resume_within_grace():
 
 
 async def test_grace_expiry_triggers_autoplay_and_finishes_game():
-    mgr = RoomManager(grace_seconds=0.01, autoplay_delay=0.0, dice_roller=quick_throw)
+    mgr = RoomManager(grace_seconds=0.01, autoplay_delay=0.0, dice_roller=quick_throw, hold_factor=0)
     code, players = setup_room(mgr, 2)
     (hc, host), (jc, joiner) = players
     send(mgr, host, type="start_game")
