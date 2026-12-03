@@ -500,6 +500,8 @@ func _roll_sequence(recording: DicePlayback = null, server_values: Array[int] = 
 			values = server_values.duplicate()
 	else:
 		values = await dice_stage.play(board.player_colors[int(player.color)], fast_dice.button_pressed, _rng.randi())
+	if not is_inside_tree():
+		return # The player left the match while the dice were rolling.
 	var a := values[0]
 	var b := values[1]
 	dice_overlay.hide()
@@ -1574,7 +1576,7 @@ func _drain_net_queue() -> void:
 	if _net_draining:
 		return
 	_net_draining = true
-	while not _net_queue.is_empty():
+	while not _net_queue.is_empty() and is_inside_tree():
 		await _apply_net_message(_net_queue.pop_front())
 	_net_draining = false
 
@@ -1605,6 +1607,8 @@ func _apply_net_message(message: Dictionary) -> void:
 						break
 			"bonus":
 				await _animate_bonus(int(event.pawn))
+	if not is_inside_tree():
+		return
 	# The server's snapshot is authoritative: repair the mirror if it ever diverged.
 	if not game.matches_snapshot(state):
 		if event is Dictionary and str(event.type) not in ["started", "rejoined"]:
@@ -1643,7 +1647,7 @@ func _on_net_connection(connected: bool) -> void:
 
 func _lobby_pressed() -> void:
 	if online:
-		NetClient.send("leave_room")
+		NetClient.leave_room()
 		_back_to_menus()
 	else:
 		show_lobby()
@@ -1658,6 +1662,9 @@ func _rematch_pressed() -> void:
 	_back_to_menus()
 
 func _back_to_menus() -> void:
+	if not is_inside_tree():
+		return # Already leaving: the server's left_room confirmation arrives after the scene change.
+	_net_queue.clear() # Events still queued belong to the match being left.
 	online = false
 	NetClient.in_online_match = false
 	get_tree().change_scene_to_file("res://src/UI/menus/MenuManager.tscn")

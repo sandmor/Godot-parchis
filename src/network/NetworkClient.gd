@@ -49,6 +49,7 @@ var in_online_match := false
 
 var _peer := WebSocketPeer.new()
 var _wanted := false
+var _leaving := false # left a room; ignore its late updates until the server confirms
 var _was_open := false
 var _token := ""
 var _resume_token := ""
@@ -123,6 +124,7 @@ func disconnect_from_server() -> void:
 		connection_changed.emit(false)
 
 func _reset_session() -> void:
+	_leaving = false
 	_token = ""
 	player_id = ""
 	user = {}
@@ -189,7 +191,21 @@ func _retry_or_fail(delta: float) -> void:
 		_reconnect_timer = RECONNECT_EVERY
 		_open()
 
+## Leaves the current room. The room is forgotten at once: updates the server sent before it
+## processed the leave are ignored, so the menus cannot be pulled back into the match.
+func leave_room() -> void:
+	send("leave_room")
+	_leaving = true
+	room = {}
+	my_seat = -1
+	last_game_state = {}
+	turn_deadline = -1.0
+	match_log.clear()
+	in_online_match = false
+
 func send(type: String, fields: Dictionary = {}) -> bool:
+	if type in ["create_room", "join_room", "reclaim"]:
+		_leaving = false
 	if _peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
 		return false
 	var message := fields.duplicate()
@@ -269,6 +285,8 @@ func handle_message(message: Dictionary) -> void:
 			user = message.user
 			auth_changed.emit()
 		"room_state":
+			if _leaving:
+				return
 			room = message.room
 			var r_code: String = str(room.get("code", "")).strip_edges().to_upper()
 			if not r_code.is_empty():
@@ -278,6 +296,7 @@ func handle_message(message: Dictionary) -> void:
 			my_seat = int(seat) if seat != null else -1
 			room_changed.emit()
 		"left_room":
+			_leaving = false
 			_resume_token = ""
 			room = {}
 			my_seat = -1
@@ -286,6 +305,8 @@ func handle_message(message: Dictionary) -> void:
 			match_log.clear()
 			room_left.emit()
 		"game_state":
+			if _leaving:
+				return
 			last_game_state = message
 			var td: Variant = message.get("turn_deadline")
 			turn_deadline = float(td) if td != null else -1.0
@@ -310,6 +331,8 @@ func handle_message(message: Dictionary) -> void:
 			recommendation_received.emit(message)
 		"error":
 			var code := str(message.get("code", ""))
+			if code == "not_in_room":
+				_leaving = false # The server already had us out of the room.
 			if code == "bad_token":
 				# The seat expired while we were away: this is a fresh, logged-out session.
 				user = {}

@@ -277,14 +277,23 @@ func play(accent: Color, fast: bool = false, launch_seed: int = -1) -> Array[int
 	sound_cue.emit("dice_charge")
 	_launch()
 	while not _resolved and _quiet_time < .2:
+		if not is_inside_tree(): return _abandon()
 		await get_tree().process_frame
 	if not _resolved: _resolve()
 	return await _hold_result(fast)
+
+## The scene left the tree mid-throw (the player left the match): stop instead of waiting
+## for frames that will never come.
+func _abandon() -> Array[int]:
+	playing = false
+	_replaying = false
+	return _values.duplicate()
 
 func _hold_result(fast: bool) -> Array[int]:
 	result_ready.emit(_values.duplicate())
 	var hold := 0.0
 	while hold < (.12 if fast else .6) and not _skip:
+		if not is_inside_tree(): return _abandon()
 		hold += get_process_delta_time()
 		await get_tree().process_frame
 	was_skipped = _skip
@@ -313,6 +322,7 @@ func play_recorded(recording: DicePlayback, values: Array[int], accent: Color, f
 	var speed := 1.7 if fast else 1.0
 	var next_impact := 0
 	while not _skip and simulation_time < recording.duration:
+		if not is_inside_tree(): return _abandon()
 		await get_tree().process_frame
 		simulation_time += get_process_delta_time()*speed
 		pose_time = minf(simulation_time/maxf(recording.duration,.01),.99)
